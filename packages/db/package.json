@@ -1,0 +1,19 @@
+{
+  "name": "@moot/db",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": { ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" } },
+  "files": ["dist", "migrations"],
+  "scripts": {
+    "build": "tsc -b",
+    "typecheck": "tsc -b",
+    "test": "vitest run --root ../.. packages/db"
+  },
+  "dependencies": {
+    "@moot/shared": "*",
+    "pg": "^8.23.1"
+  }
+}

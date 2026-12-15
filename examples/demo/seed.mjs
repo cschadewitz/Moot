@@ -3,20 +3,25 @@
 // `seed` service in deploy/docker-compose.yml.
 //
 //   1. Wait for Moot (GET /readyz) and check the admin API answers.
-//   2. Run `moot admin apply -f /seed/moot.seed.json`: the documented, idempotent bootstrap
+//   2. Fill in demo secrets the seed file references as env:NAME but the environment leaves empty
+//      (GROK_WAKE_SECRET, DOT_EMAIL_HMAC): reuse the ones the previous run saved, else generate them.
+//      Then run `moot admin apply -f /seed/moot.seed.json`: the documented, idempotent bootstrap
 //      (contracts/config.md "Seed file"). Its output holds newly issued tokens, shown once.
 //   3. Collect the tokens: new ones from that output plus the ones an earlier run saved. Each is checked
 //      with GET /v1/me, which also says whose it is. A missing or dead token is re-issued through
 //      POST /admin/v1/agents/:id/credentials (after revoking the old credential with the same label).
-//   4. Look up the email ingest source of each seed `ingest_sources` entry (GET /admin/v1/ingest-sources).
+//   4. Look up the email ingest source of each seed `ingest_sources` entry (GET /admin/v1/ingest-sources)
+//      and set its secret again (PATCH), so it always matches what the state file holds.
 //   5. Write the demo state file (default /state/demo.json, mode 0600, owner uid 1000 = the `node` user
 //      the fake agents and the CLI run as). It stands in for "the owner pastes each agent's token and
 //      secrets into that agent's settings". Tokens are never printed.
 //
 // Env: MOOT_URL, MOOT_ADMIN_TOKEN, MOOT_SEED_FILE (/seed/moot.seed.json), MOOT_DEMO_STATE (/state/demo.json),
-//      MOOT_CLI (moot), MOOT_DEMO_STATE_UID / _GID (1000), and every env:NAME the seed file references.
+//      MOOT_CLI (moot), MOOT_DEMO_STATE_UID / _GID (1000), and optionally every env:NAME the seed file
+//      references (empty or unset = reuse or generate, see step 2).
 
 import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { chmodSync, chownSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { createLogger, isMain } from './agents/http-util.mjs';
@@ -46,6 +51,33 @@ export function resolveSecret(value, env = process.env) {
   const v = env[name];
   if (v === undefined || v === '') throw new Error(`the seed file references ${value} but ${name} is not set (see deploy/.env.example)`);
   return v;
+}
+
+/**
+ * Returns a copy of env in which every env:NAME secret the seed file references has a value:
+ * the environment's own, else the value an earlier run saved in the state file, else a new one
+ * (a whsec_ secret for webhook wakes, 32 random bytes base64url for ingest sources).
+ * `generated` lists the names that were not given, for logging.
+ */
+export function ensureDemoSecrets(seed, env, previous) {
+  const out = { ...env };
+  const generated = [];
+  const fill = (ref, saved, make) => {
+    if (typeof ref !== 'string' || !ref.startsWith('env:')) return;
+    const name = ref.slice(4);
+    if (out[name]) return;
+    out[name] = saved || make();
+    generated.push({ name, reused: Boolean(saved) });
+  };
+  for (const a of seed.agents ?? []) {
+    fill(a.wake?.secret, previous?.agents?.[a.id]?.wake_secret, () =>
+      a.wake?.type === 'webhook' ? `whsec_${randomBytes(32).toString('base64')}` : randomBytes(32).toString('base64url')
+    );
+  }
+  for (const src of seed.ingest_sources ?? []) {
+    fill(src.secret, previous?.agents?.[src.agent_id]?.[src.kind]?.hmac_secret, () => randomBytes(32).toString('base64url'));
+  }
+  return { env: out, generated };
 }
 
 /** Agents in the seed file that should hold a credential, with label and scopes. */
@@ -206,9 +238,10 @@ export async function runSeed({ mootUrl, adminToken, seedFile, statePath, cli = 
   const seed = JSON.parse(readFileSync(seedFile, 'utf8'));
   const call = api(mootUrl, adminToken);
 
-  // Fail early, with a clear reason, on a missing env:NAME secret.
-  for (const a of seed.agents ?? []) if (a.wake?.secret) resolveSecret(a.wake.secret, env);
-  for (const s of seed.ingest_sources ?? []) if (s.secret) resolveSecret(s.secret, env);
+  const previous = readPreviousState(statePath);
+  const secrets = ensureDemoSecrets(seed, env, previous);
+  env = secrets.env;
+  for (const g of secrets.generated) log.info(g.reused ? 'reusing the demo secret saved by the previous run' : 'generated a demo secret (saved in the state file)', { name: g.name });
 
   await waitForReady(mootUrl, readyTimeoutMs);
   const probe = await call('GET', '/admin/v1/agents');
@@ -223,7 +256,6 @@ export async function runSeed({ mootUrl, adminToken, seedFile, statePath, cli = 
   if (printable) process.stdout.write(`${printable}\n`);
 
   // 3. tokens: new ones from the apply output, then the ones saved earlier
-  const previous = readPreviousState(statePath);
   const candidates = [...findTokens(applied.stdout), ...Object.values(previous?.agents ?? {}).map((a) => a?.token).filter(Boolean)];
   const tokens = {};
   for (const token of candidates) {
@@ -252,9 +284,16 @@ export async function runSeed({ mootUrl, adminToken, seedFile, statePath, cli = 
     log.info('token issued', { agent: spec.agentId, prefix: `${issued.body.token.slice(0, 12)}…`, scopes: (issued.body.scopes ?? []).join(',') });
   }
 
-  // 4. ingest sources
+  // 4. ingest sources. The secret is set again so it matches the state file even when the source
+  //    already existed with another secret (e.g. the demo-state volume was removed, the database kept).
   const sources = await call('GET', '/admin/v1/ingest-sources');
   if (sources.status !== 200) throw new Error(`GET /admin/v1/ingest-sources answered HTTP ${sources.status}`);
+  for (const src of seed.ingest_sources ?? []) {
+    const found = (sources.body?.sources ?? []).find((x) => x.kind === src.kind && x.agent_id === src.agent_id);
+    if (!found || !src.secret) continue;
+    const patched = await call('PATCH', `/admin/v1/ingest-sources/${encodeURIComponent(found.id)}`, { body: { secret: resolveSecret(src.secret, env) } });
+    if (patched.status !== 200) log.warn('could not re-set the ingest source secret', { id: found.id, status: patched.status });
+  }
 
   // 5. state file
   const state = buildState({ seed, tokens, sources: sources.body?.sources ?? [], env, mootUrl });

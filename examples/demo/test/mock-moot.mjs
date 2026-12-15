@@ -264,6 +264,14 @@ export async function startMockMoot({ agents, ingest = [], adminToken = 'admin-t
           const agentId = url.searchParams.get('agent_id');
           return sendJson(res, 200, { credentials: credentials.filter((c) => !agentId || c.agent_id === agentId).map(({ token, ...c }) => c) });
         }
+        const patchSrc = /^\/admin\/v1\/ingest-sources\/([^/]+)$/.exec(path);
+        if (req.method === 'PATCH' && patchSrc) {
+          const src = ingest.find((x) => x.id === patchSrc[1]);
+          if (!src) return sendJson(res, 404, { error: { code: 'not_found', message: 'source' } });
+          const body = JSON.parse(raw || '{}');
+          if (typeof body.secret === 'string') src.secret = body.secret;
+          return sendJson(res, 200, { id: src.id, kind: src.kind ?? 'email', agent_id: src.agentId, config: {}, enabled: true, has_secret: true, endpoint_path: `/ingest/email/${src.id}` });
+        }
         const del = /^\/admin\/v1\/credentials\/([^/]+)$/.exec(path);
         if (req.method === 'DELETE' && del) {
           const c = credentials.find((x) => x.id === del[1]);
@@ -395,6 +403,7 @@ export async function startMockMoot({ agents, ingest = [], adminToken = 'admin-t
     log,
     dispatch,
     redeliverLastEvent,
+    ingestSecret: (id) => ingest.find((x) => x.id === id)?.secret,
     close: () => new Promise((r) => server.close(r))
   };
 }

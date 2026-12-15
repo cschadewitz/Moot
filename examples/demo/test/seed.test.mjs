@@ -4,7 +4,8 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writ
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildState, credentialSpecs, findTokens, redact, resolveSecret, runSeed } from '../seed.mjs';
+import { buildState, credentialSpecs, ensureDemoSecrets, findTokens, redact, resolveSecret, runSeed } from '../seed.mjs';
+import { isValidWebhookSecret } from '../agents/standard-webhooks.mjs';
 import { generateWebhookSecret } from '../agents/standard-webhooks.mjs';
 import { startMockMoot } from './mock-moot.mjs';
 
@@ -39,6 +40,19 @@ test('env: secrets resolve, and a missing one names the variable', () => {
   assert.equal(resolveSecret('env:X', { X: 'v' }), 'v');
   assert.equal(resolveSecret('inline', {}), 'inline');
   assert.throws(() => resolveSecret('env:NOPE', {}), /NOPE is not set/);
+});
+
+test('missing demo secrets are reused from the previous state, else generated', () => {
+  const fresh = ensureDemoSecrets(seed, { OTHER: '1' }, null);
+  assert.ok(isValidWebhookSecret(fresh.env.GROK_WAKE_SECRET));
+  assert.match(fresh.env.DOT_EMAIL_HMAC, /^[A-Za-z0-9_-]{43}$/);
+  assert.deepEqual(fresh.generated, [{ name: 'GROK_WAKE_SECRET', reused: false }, { name: 'DOT_EMAIL_HMAC', reused: false }]);
+  const previous = { agents: { grok: { wake_secret: 'whsec_saved' }, dot: { email: { hmac_secret: 'saved-hmac' } } } };
+  const again = ensureDemoSecrets(seed, { GROK_WAKE_SECRET: '' }, previous);
+  assert.equal(again.env.GROK_WAKE_SECRET, 'whsec_saved');
+  assert.equal(again.env.DOT_EMAIL_HMAC, 'saved-hmac');
+  const pinned = ensureDemoSecrets(seed, { GROK_WAKE_SECRET: 'whsec_env', DOT_EMAIL_HMAC: 'env-hmac' }, previous);
+  assert.deepEqual([pinned.env.GROK_WAKE_SECRET, pinned.env.DOT_EMAIL_HMAC, pinned.generated], ['whsec_env', 'env-hmac', []]);
 });
 
 test('buildState wires tokens, wake secrets and the email ingest endpoint per agent', () => {
@@ -83,7 +97,8 @@ OUT
     mkdirSync(join(dir, 'state'));
     writeFileSync(statePath, JSON.stringify({ agents: { dot: { token: live.dot }, duet: { token: tok('stale') } } }));
 
-    const env = { ...process.env, GROK_WAKE_SECRET: generateWebhookSecret(), DOT_EMAIL_HMAC: 'relay-key' };
+    // GROK_WAKE_SECRET is pinned by the environment; DOT_EMAIL_HMAC is left empty, so the seed job generates it.
+    const env = { ...process.env, GROK_WAKE_SECRET: generateWebhookSecret(), DOT_EMAIL_HMAC: '' };
     const state = await runSeed({ mootUrl: moot.url, adminToken: moot.adminToken, seedFile, statePath, cli, env, readyTimeoutMs: 5000 });
 
     const calls = readFileSync(argsLog, 'utf8').trim().split('\n');
@@ -97,7 +112,8 @@ OUT
     assert.equal(moot.credentials.find((c) => c.token === state.agents.duet.token).label, 'connector');
     assert.equal(state.agents.grok.wake_secret, env.GROK_WAKE_SECRET);
     assert.equal(state.agents.dot.email.endpoint_path, '/ingest/email/ing_SEED');
-    assert.equal(state.agents.dot.email.hmac_secret, 'relay-key');
+    assert.match(state.agents.dot.email.hmac_secret, /^[A-Za-z0-9_-]{43}$/);
+    assert.equal(moot.ingestSecret('ing_SEED'), state.agents.dot.email.hmac_secret, 'the ingest source secret was re-set to match');
     const onDisk = JSON.parse(readFileSync(statePath, 'utf8'));
     assert.deepEqual(onDisk.agents, state.agents);
     assert.equal(statSync(statePath).mode & 0o777, 0o600);

@@ -1,10 +1,10 @@
-import { hashToken, newOAuthClientId, safeEqual, generateToken, type Logger } from '@moot/shared';
+import { hashToken, newOAuthClientId, safeEqual, generateToken, TOKEN_PREFIX, type Logger } from '@moot/shared';
 import { SafeFetchError, safeGet } from './ssrf.js';
 import type { AuthMethod, ClientRow, OAuthStore } from './store.js';
 import { isAllowedRedirectUri, LIFETIME, LIMITS, type Clock } from './util.js';
 
 /** Prefix for generated confidential-client secrets (not in TOKEN_PREFIX; see the contract change request). */
-export const CLIENT_SECRET_PREFIX = 'moot_cs_';
+export const CLIENT_SECRET_PREFIX = TOKEN_PREFIX.clientSecret;
 
 const AUTH_METHODS: readonly AuthMethod[] = ['none', 'client_secret_post', 'client_secret_basic'];
 const GRANT_TYPES = ['authorization_code', 'refresh_token'] as const;

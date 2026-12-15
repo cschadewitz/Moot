@@ -30,8 +30,11 @@ export interface MootConfig {
   notifyAgentId: string | null;
   /** Retention (design Q11). */
   retention: { bodyDays: number; auditDays: number };
-  /** Trust X-Forwarded-For / X-Forwarded-Proto (set behind Azure Container Apps ingress). */
-  trustProxy: boolean;
+  /**
+   * Proxy hops to trust in X-Forwarded-For, or false. MOOT_TRUST_PROXY=true means 1 hop unless
+   * MOOT_PROXY_HOPS says otherwise (2 behind Front Door + Container Apps). Pass straight to resolveClientIp.
+   */
+  trustProxy: false | number;
   /** Dev only: allow callbacks/wake URLs that resolve to private addresses. */
   allowPrivateCallbacks: boolean;
   /** Dev only: allow http:// callback and wake URLs. */
@@ -87,7 +90,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): MootConfig {
     github: ghId && ghSecret && ghLogin ? { clientId: ghId, clientSecret: ghSecret, allowedLogin: ghLogin } : null,
     notifyAgentId: opt(env, 'MOOT_NOTIFY_AGENT'),
     retention: { bodyDays: int(env, 'MOOT_RETENTION_BODY_DAYS', 30), auditDays: int(env, 'MOOT_RETENTION_AUDIT_DAYS', 180) },
-    trustProxy: bool(env, 'MOOT_TRUST_PROXY', false),
+    trustProxy: bool(env, 'MOOT_TRUST_PROXY', false) ? Math.max(1, int(env, 'MOOT_PROXY_HOPS', 1)) : false,
     allowPrivateCallbacks: bool(env, 'MOOT_ALLOW_PRIVATE_CALLBACKS', false),
     allowHttpCallbacks: bool(env, 'MOOT_ALLOW_HTTP_CALLBACKS', false),
     migrateOnStart: bool(env, 'MOOT_MIGRATE_ON_START', true),

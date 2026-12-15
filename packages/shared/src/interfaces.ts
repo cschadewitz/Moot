@@ -54,6 +54,8 @@ export interface AgentDirectory {
    * environment variable named by wake_secret_ref ("env:NAME"). Only the wake dispatcher calls this.
    */
   getWakeSecret(id: string): Promise<string | null>;
+  /** Record that the agent authenticated (agents.last_seen_at). Throttled by the implementation to once a minute. */
+  touchLastSeen(agentId: string, at?: Date): Promise<void>;
 }
 
 /** Resolves a bearer token to a principal. Implemented by core (static moot_sk_) and oauth (moot_at_). */
@@ -92,7 +94,7 @@ export interface EventsService {
   list(ctx: RequestContext, params: unknown): Promise<Record<string, unknown>>;
   /** events/subscribe: validates, verifies the callback (challenge), upserts. Throws JsonRpcError. */
   subscribe(ctx: RequestContext, params: unknown): Promise<Record<string, unknown>>;
-  /** events/unsubscribe: idempotent per SEP-3415 semantics (NotFound when no such subscription). */
+  /** events/unsubscribe: idempotent; returns {} whether or not the subscription existed (OpenAI guide). */
   unsubscribe(ctx: RequestContext, params: unknown): Promise<Record<string, unknown>>;
 }
 
@@ -227,9 +229,11 @@ export interface AdminThreadDetail {
 export interface CoreAdmin {
   listAgents(ctx: AdminContext): Promise<AdminAgentView[]>;
   getAgent(ctx: AdminContext, id: string): Promise<AdminAgentView>;
-  createAgent(ctx: AdminContext, input: CreateAgentInput): Promise<AdminAgentView>;
+  /** generated_secret: a whsec_ secret Moot generated for a webhook wake, returned exactly once. */
+  createAgent(ctx: AdminContext, input: CreateAgentInput): Promise<AdminAgentView & { generated_secret?: string }>;
   updateAgent(ctx: AdminContext, id: string, input: UpdateAgentInput): Promise<AdminAgentView>;
-  setWake(ctx: AdminContext, id: string, input: WakeConfigInput): Promise<AdminAgentView>;
+  /** Omitting `secret` keeps the current secret while the type is unchanged; null on a webhook rotates it (new generated_secret). */
+  setWake(ctx: AdminContext, id: string, input: WakeConfigInput): Promise<AdminAgentView & { generated_secret?: string }>;
   issueCredential(ctx: AdminContext, agentId: string, input: { scopes?: Scope[]; label?: string | null }): Promise<IssuedCredential>;
   listCredentials(ctx: AdminContext, agentId?: string): Promise<CredentialInfo[]>;
   revokeCredential(ctx: AdminContext, credentialId: string): Promise<CredentialInfo>;
@@ -283,10 +287,17 @@ export interface CreateIngestSourceInput {
   secret?: string;
 }
 
+export interface UpdateIngestSourceInput {
+  enabled?: boolean;
+  config?: Record<string, unknown>;
+  secret?: string;
+}
+
 export interface IngestSourceAdmin {
   list(ctx: AdminContext): Promise<IngestSourceView[]>;
   /** Returns the plaintext secret once when Moot generated it. */
   create(ctx: AdminContext, input: CreateIngestSourceInput): Promise<IngestSourceView & { secret?: string }>;
-  update(ctx: AdminContext, id: string, input: { enabled?: boolean; config?: Record<string, unknown>; secret?: string }): Promise<IngestSourceView>;
+  /** config is merged over the stored config (PATCH semantics). */
+  update(ctx: AdminContext, id: string, input: UpdateIngestSourceInput): Promise<IngestSourceView>;
   delete(ctx: AdminContext, id: string): Promise<void>;
 }

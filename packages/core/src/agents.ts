@@ -139,6 +139,13 @@ export function createAgentDirectory(db: Db, config: MootConfig, logger: Logger)
         return v;
       }
       return null;
+    },
+    async touchLastSeen(agentId: string, at: Date = new Date()): Promise<void> {
+      await db.query(
+        `UPDATE agents SET last_seen_at = $2
+          WHERE id = $1 AND (last_seen_at IS NULL OR last_seen_at < $2::timestamptz - interval '1 minute')`,
+        [agentId, at]
+      );
     }
   };
 }

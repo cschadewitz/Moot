@@ -22,7 +22,7 @@ export const INTENTS: readonly Intent[] = ['request', 'reply', 'info', 'question
 export type MessageSource = 'mcp' | 'rest' | 'email' | 'slack' | 'github' | 'human' | 'service';
 
 /** Channel a request arrived on. Used for audit and to derive MessageSource. */
-export type Channel = 'mcp' | 'rest' | 'email' | 'slack' | 'github' | 'admin' | 'system';
+export type Channel = 'mcp' | 'rest' | 'email' | 'slack' | 'github' | 'admin' | 'oauth' | 'system';
 
 export type Scope = 'moot:read' | 'moot:write' | 'moot:events';
 export const ALL_SCOPES: readonly Scope[] = ['moot:read', 'moot:write', 'moot:events'];
@@ -96,6 +96,15 @@ export interface AgentView {
   description?: string;
   last_seen?: string;
 }
+/** GET /v1/me */
+export interface MeResult {
+  agent_id: string;
+  kind: AgentKind;
+  can_write: boolean;
+  scopes: Scope[];
+  auth_type: 'static' | 'oauth';
+}
+
 export interface ListAgentsResult {
   agents: AgentView[];
 }

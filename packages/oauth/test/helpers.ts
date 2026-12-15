@@ -100,7 +100,7 @@ export async function setup(overrides: Partial<MootConfig> = {}): Promise<Harnes
   await seedAgents(t.db);
   const clock = { now: new Date('2026-12-15T12:00:00.000Z') };
   const audit: AuditEntry[] = [];
-  const config = testConfig({ trustProxy: true, ...overrides });
+  const config = testConfig({ trustProxy: 1, ...overrides });
   const agents = dbAgentDirectory(t.db);
   const fetchCalls: string[] = [];
   let handler: (url: string, init?: RequestInit) => Response | Promise<Response> = () => new Response('no handler', { status: 599 });

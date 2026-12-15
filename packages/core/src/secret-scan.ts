@@ -20,7 +20,7 @@ export const SECRET_PATTERNS: readonly SecretPattern[] = [
   { name: 'openai_api_key', re: /\bsk-[A-Za-z0-9_-]{20,}/ },
   { name: 'slack_token', re: /\bxox[abprs]-[A-Za-z0-9-]{10,}/ },
   { name: 'slack_webhook_url', re: /hooks\.slack\.com\/(?:services|workflows|triggers)\/[A-Za-z0-9_/-]{8,}/ },
-  { name: 'moot_token', re: /\bmoot_(?:sk|at|rt|ac)_[A-Za-z0-9_-]{16,}/ },
+  { name: 'moot_token', re: /\bmoot_(?:sk|at|rt|ac|cs)_[A-Za-z0-9_-]{16,}/ },
   { name: 'webhook_secret', re: /\bwhsec_[A-Za-z0-9+/=_-]{16,}/ },
   { name: 'google_api_key', re: /\bAIza[0-9A-Za-z_-]{35}/ },
   { name: 'jwt', re: /\beyJ[A-Za-z0-9_-]{5,}\.eyJ[A-Za-z0-9_-]{5,}\./ },

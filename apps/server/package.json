@@ -12,9 +12,13 @@
   },
   "dependencies": {
     "@hono/node-server": "^2.1.13",
+    "@moot/api": "*",
+    "@moot/core": "*",
     "@moot/db": "*",
+    "@moot/delivery": "*",
+    "@moot/ingest": "*",
+    "@moot/oauth": "*",
     "@moot/shared": "*",
     "hono": "^5.0.3"
-  },
-  "//": "Component packages (@moot/core, oauth, api, delivery, ingest) are added at integration; until then this app does not compile."
+  }
 }

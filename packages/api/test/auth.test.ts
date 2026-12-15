@@ -48,17 +48,21 @@ describe('verifier chain', () => {
 });
 
 describe('client IP', () => {
-  it('uses the socket address, or X-Forwarded-For only when trustProxy is set', async () => {
+  it('uses the socket address, or the trusted right-most X-Forwarded-For entries when trustProxy is set', async () => {
     const env = { incoming: { socket: { remoteAddress: '10.1.2.3' } } };
-    const headers = { 'x-forwarded-for': '203.0.113.50, 10.0.0.1' };
+    // The client spoofed 198.51.100.7; the ingress proxy appended the address it really saw.
+    const headers = { 'x-forwarded-for': '198.51.100.7, 203.0.113.50' };
     const direct = makeHarness({ trustProxy: false });
     await http(direct.app, 'GET', '/v1/agents', { env, headers });
     expect(direct.messages.last().ctx).toMatchObject({ ip: '10.1.2.3' });
-    const proxied = makeHarness({ trustProxy: true });
+    const proxied = makeHarness({ trustProxy: 1 });
     await http(proxied.app, 'GET', '/v1/agents', { env, headers });
     expect(proxied.messages.last().ctx).toMatchObject({ ip: '203.0.113.50' });
     await http(proxied.app, 'GET', '/v1/agents');
     expect(proxied.messages.last().ctx).toMatchObject({ ip: null });
+    const twoHops = makeHarness({ trustProxy: 2 });
+    await http(twoHops.app, 'GET', '/v1/agents', { env, headers });
+    expect(twoHops.messages.last().ctx).toMatchObject({ ip: '198.51.100.7' });
   });
 });
 
@@ -104,7 +108,7 @@ describe('auth failure limiter on the HTTP routes', () => {
   it('answers 429 with Retry-After to an IP with more than 30 failures, for 5 minutes', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date('2026-12-15T12:00:00Z'));
-    const h = makeHarness({ trustProxy: true });
+    const h = makeHarness({ trustProxy: 1 });
     const attacker = { 'x-forwarded-for': '192.0.2.66' };
     const other = { 'x-forwarded-for': '192.0.2.77' };
     for (let i = 0; i < 30; i++) {

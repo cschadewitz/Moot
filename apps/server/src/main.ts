@@ -1,5 +1,5 @@
 import { serve } from '@hono/node-server';
-import { createDb, migrate } from '@moot/db';
+import { createDb, migrate, waitForMigrations } from '@moot/db';
 import { createLogger, loadConfig } from '@moot/shared';
 import { buildApp, buildHealthApp, VERSION } from './app.js';
 
@@ -11,9 +11,12 @@ async function main(): Promise<void> {
   if (config.migrateOnStart) {
     const applied = await migrate(db);
     if (applied.length) logger.info('migrations applied', { applied });
+  } else {
+    // The api role migrates; wait for it so a fresh deploy's dispatcher never runs on a missing schema.
+    await waitForMigrations(db, { onWait: (pending) => logger.info('waiting for migrations', { pending: pending.length }) });
   }
 
-  const { app, core, delivery } = buildApp({ db, config, logger });
+  const { app, core, oauth, delivery } = buildApp({ db, config, logger });
   const runHttpApi = config.role === 'all' || config.role === 'api';
   const runDispatcher = config.role === 'all' || config.role === 'dispatcher';
 
@@ -24,8 +27,13 @@ async function main(): Promise<void> {
   let maintenanceTimer: NodeJS.Timeout | undefined;
   if (runDispatcher) {
     delivery.dispatcher.start();
+    let lastOAuthCleanup = 0;
     const tick = (): void => {
       core.maintenance.runOnce().catch((err: unknown) => logger.error('maintenance failed', { err: String(err) }));
+      if (Date.now() - lastOAuthCleanup > 3_600_000) {
+        lastOAuthCleanup = Date.now();
+        oauth.cleanup().catch((err: unknown) => logger.error('oauth cleanup failed', { err: String(err) }));
+      }
     };
     tick();
     maintenanceTimer = setInterval(tick, 60_000);

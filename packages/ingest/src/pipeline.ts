@@ -139,7 +139,9 @@ export function principalFor(agent: Agent): Principal {
   return {
     agentId: agent.id,
     agentKind: agent.kind,
-    canWrite: agent.canWrite,
+    // The owner-configured, signature-verified ingest source IS this agent's write path
+    // (Dot is read-only over MCP on ChatGPT Pro but may reply by email/Slack/GitHub).
+    canWrite: true,
     authType: 'static',
     credentialId: null,
     oauthClientId: null,

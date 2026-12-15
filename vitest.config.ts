@@ -5,8 +5,8 @@ import { defineConfig } from 'vitest/config';
 // Tests import workspace packages from source, so nothing needs building first.
 const alias: Record<string, string> = {};
 for (const dir of ['packages', 'apps']) {
-  for (const name of readdirSync(resolve(__dirname, dir))) {
-    const entry = resolve(__dirname, dir, name, 'src', 'index.ts');
+  for (const name of readdirSync(resolve(import.meta.dirname, dir))) {
+    const entry = resolve(import.meta.dirname, dir, name, 'src', 'index.ts');
     if (existsSync(entry)) alias[`@moot/${name}`] = entry;
   }
 }

@@ -9,7 +9,9 @@ export const TOKEN_PREFIX = {
   /** OAuth refresh token. */
   refresh: 'moot_rt_',
   /** OAuth authorization code. */
-  code: 'moot_ac_'
+  code: 'moot_ac_',
+  /** OAuth confidential-client secret (DCR). */
+  clientSecret: 'moot_cs_'
 } as const;
 
 export function base64url(buf: Buffer): string {

@@ -54,6 +54,8 @@ export function createDb(databaseUrl: string, opts: CreateDbOptions = {}): Db {
       if (!/^[a-z_][a-z0-9_]*$/.test(channel)) throw new Error('invalid channel name');
       const client = await pool.connect();
       listeners.add(client);
+      // A dropped LISTEN connection must not crash the process; callers fall back to polling.
+      client.on('error', () => {});
       const handler = (msg: pg.Notification): void => {
         if (msg.channel === channel) onPayload(msg.payload ?? '');
       };
@@ -93,6 +95,39 @@ export async function migrate(db: Db, dir: string = MIGRATIONS_DIR): Promise<str
     if (did) applied.push(file);
   }
   return applied;
+}
+
+/** Names of migration files that exist on disk but are not applied yet. */
+export async function pendingMigrations(db: Db, dir: string = MIGRATIONS_DIR): Promise<string[]> {
+  const files = (await readdir(dir)).filter((f) => /^\d{4}_[a-z0-9_]+\.sql$/.test(f)).sort();
+  let applied = new Set<string>();
+  try {
+    const r = await db.query<{ name: string }>('SELECT name FROM schema_migrations');
+    applied = new Set(r.rows.map((x) => x.name));
+  } catch {
+    /* table missing: nothing applied yet */
+  }
+  return files.filter((f) => !applied.has(f));
+}
+
+/**
+ * Wait until another process (the api role) has applied every migration. Used by processes that run
+ * with MOOT_MIGRATE_ON_START=false, so a fresh deploy's dispatcher does not start on a missing schema.
+ */
+export async function waitForMigrations(db: Db, opts: { timeoutMs?: number; intervalMs?: number; onWait?: (pending: string[]) => void } = {}): Promise<void> {
+  const deadline = Date.now() + (opts.timeoutMs ?? 300_000);
+  for (;;) {
+    let pending: string[];
+    try {
+      pending = await pendingMigrations(db);
+    } catch {
+      pending = ['(database unreachable)'];
+    }
+    if (pending.length === 0) return;
+    if (Date.now() > deadline) throw new Error(`Timed out waiting for migrations: ${pending.join(', ')}`);
+    opts.onWait?.(pending);
+    await new Promise((r) => setTimeout(r, opts.intervalMs ?? 2000));
+  }
 }
 
 export interface TestDb {

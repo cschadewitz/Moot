@@ -60,7 +60,7 @@ export function isRecord(v: unknown): v is Record<string, unknown> {
 }
 
 /** Client IP for audit (hashed by the audit log). Works under @hono/node-server and in tests. */
-export function clientIp(c: Context, trustProxy: boolean): string | null {
+export function clientIp(c: Context, trustProxy: boolean | number): string | null {
   const env = c.env as { incoming?: { socket?: { remoteAddress?: string } } } | undefined;
   const remote = env?.incoming?.socket?.remoteAddress ?? null;
   return resolveClientIp(c.req.raw.headers, remote, trustProxy);

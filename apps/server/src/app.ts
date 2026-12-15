@@ -3,7 +3,7 @@ import { createApi } from '@moot/api';
 import { createCore, type Core } from '@moot/core';
 import { createDelivery, type DeliveryModule } from '@moot/delivery';
 import { createIngest } from '@moot/ingest';
-import { createOAuth } from '@moot/oauth';
+import { createOAuth, type OAuthModule } from '@moot/oauth';
 import type { Db, Logger, MootConfig } from '@moot/shared';
 
 export const VERSION = '0.1.0';
@@ -11,6 +11,7 @@ export const VERSION = '0.1.0';
 export interface MootApp {
   app: Hono;
   core: Core;
+  oauth: OAuthModule;
   delivery: DeliveryModule;
 }
 
@@ -65,7 +66,7 @@ export function buildApp(deps: { db: Db; config: MootConfig; logger: Logger; fet
     logger.error('unhandled error', { err: err instanceof Error ? err.message : String(err), path: c.req.path });
     return c.json({ error: { code: 'internal', message: 'Internal error' } }, 500);
   });
-  return { app, core, delivery };
+  return { app, core, oauth, delivery };
 }
 
 /** Health-only app for the dispatcher role. */

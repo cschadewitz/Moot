@@ -1,0 +1,21 @@
+{
+  "name": "@moot/cli",
+  "version": "0.1.0",
+  "private": true,
+  "description": "moot: command-line client for the Moot mailbox relay (REST mirror and admin API).",
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": { ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" } },
+  "bin": { "moot": "dist/cli.js" },
+  "files": ["dist"],
+  "scripts": {
+    "build": "tsc -b",
+    "typecheck": "tsc -b",
+    "test": "vitest run --root ../.. packages/cli"
+  },
+  "dependencies": {
+    "@moot/shared": "*",
+    "commander": "^15.1.0"
+  }
+}

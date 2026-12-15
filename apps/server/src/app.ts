@@ -1,0 +1,84 @@
+import { Hono } from 'hono';
+import { createApi } from '@moot/api';
+import { createCore, type Core } from '@moot/core';
+import { createDelivery, type DeliveryModule } from '@moot/delivery';
+import { createIngest } from '@moot/ingest';
+import { createOAuth } from '@moot/oauth';
+import type { Db, Logger, MootConfig } from '@moot/shared';
+
+export const VERSION = '0.1.0';
+
+export interface MootApp {
+  app: Hono;
+  core: Core;
+  delivery: DeliveryModule;
+}
+
+/** Wire every component into one Hono app (composition contract: contracts/README.md). */
+export function buildApp(deps: { db: Db; config: MootConfig; logger: Logger; fetchImpl?: typeof fetch }): MootApp {
+  const { db, config, logger } = deps;
+  const core = createCore({ db, config, logger: logger.child({ component: 'core' }) });
+  const oauth = createOAuth({ db, config, logger: logger.child({ component: 'oauth' }), audit: core.audit, agents: core.agents });
+  const delivery = createDelivery({
+    db,
+    config,
+    logger: logger.child({ component: 'delivery' }),
+    audit: core.audit,
+    agents: core.agents,
+    notifier: core.notifier,
+    ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {})
+  });
+  const ingest = createIngest({
+    db,
+    config,
+    logger: logger.child({ component: 'ingest' }),
+    audit: core.audit,
+    agents: core.agents,
+    messages: core.messages
+  });
+  const api = createApi({
+    config,
+    logger: logger.child({ component: 'api' }),
+    audit: core.audit,
+    messages: core.messages,
+    events: delivery.events,
+    verifiers: [core.staticTokens, oauth.tokens],
+    admin: { core: core.admin, oauth: oauth.clients, ingest: ingest.sources }
+  });
+
+  const app = new Hono();
+  app.get('/', (c) => c.json({ name: 'moot', version: VERSION, mcp: `${config.publicBaseUrl}/mcp` }));
+  app.get('/healthz', (c) => c.json({ ok: true }));
+  app.get('/readyz', async (c) => {
+    try {
+      await db.query('SELECT 1');
+      return c.json({ ok: true });
+    } catch {
+      return c.json({ ok: false }, 503);
+    }
+  });
+  app.route('/', oauth.routes);
+  app.route('/', api.routes);
+  app.route('/', ingest.routes);
+  app.notFound((c) => c.json({ error: { code: 'not_found', message: 'Not found' } }, 404));
+  app.onError((err, c) => {
+    logger.error('unhandled error', { err: err instanceof Error ? err.message : String(err), path: c.req.path });
+    return c.json({ error: { code: 'internal', message: 'Internal error' } }, 500);
+  });
+  return { app, core, delivery };
+}
+
+/** Health-only app for the dispatcher role. */
+export function buildHealthApp(db: Db): Hono {
+  const app = new Hono();
+  app.get('/healthz', (c) => c.json({ ok: true, role: 'dispatcher' }));
+  app.get('/readyz', async (c) => {
+    try {
+      await db.query('SELECT 1');
+      return c.json({ ok: true });
+    } catch {
+      return c.json({ ok: false }, 503);
+    }
+  });
+  return app;
+}

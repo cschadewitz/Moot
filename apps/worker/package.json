@@ -1,0 +1,25 @@
+{
+  "name": "@moot/worker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Moot on Cloudflare Workers: the same Hono app, a cron-driven wake dispatcher, Postgres through Hyperdrive.",
+  "main": "dist/worker.js",
+  "scripts": {
+    "build": "tsc -b && node scripts/bundle.mjs",
+    "typecheck": "tsc -b",
+    "bundle": "node scripts/bundle.mjs",
+    "dev": "wrangler dev --local --test-scheduled",
+    "smoke": "node scripts/smoke.mjs"
+  },
+  "dependencies": {
+    "@moot/db": "*",
+    "@moot/server": "*",
+    "@moot/shared": "*",
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "wrangler": "^4.173.1"
+  }
+}

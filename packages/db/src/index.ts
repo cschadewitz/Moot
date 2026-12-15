@@ -8,8 +8,28 @@ import type { Db, Queryable, QueryResult } from '@moot/shared';
 // bigint (int8) columns come back as JS numbers. Moot's seq values stay far below 2^53.
 pg.types.setTypeParser(20, (v: string) => Number(v));
 
-/** Directory holding *.sql migrations (works from src/ under tsx and from dist/). */
-export const MIGRATIONS_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'migrations');
+/**
+ * Directory holding *.sql migrations (works from src/ under tsx and from dist/). Empty where the runtime gives
+ * modules no file URL (a Cloudflare Workers bundle); such callers pass bundled SQL to migrateFrom instead.
+ */
+export const MIGRATIONS_DIR = typeof import.meta.url === 'string' ? resolve(dirname(fileURLToPath(import.meta.url)), '..', 'migrations') : '';
+
+/** One migration file: its name (e.g. 0001_init.sql) and SQL text. */
+export interface Migration {
+  name: string;
+  sql: string;
+}
+
+/** Migration file names: 4 digits, underscore, lower-case words, .sql. */
+export const MIGRATION_FILE_PATTERN = /^\d{4}_[a-z0-9_]+\.sql$/;
+
+/** Read every migration file in dir, sorted by name. */
+export async function loadMigrations(dir: string = MIGRATIONS_DIR): Promise<Migration[]> {
+  const files = (await readdir(dir)).filter((f) => MIGRATION_FILE_PATTERN.test(f)).sort();
+  const out: Migration[] = [];
+  for (const name of files) out.push({ name, sql: await readFile(join(dir, name), 'utf8') });
+  return out;
+}
 
 function wrap(client: pg.Pool | pg.PoolClient): Queryable {
   return {
@@ -78,28 +98,41 @@ export function createDb(databaseUrl: string, opts: CreateDbOptions = {}): Db {
 
 /** Apply pending migrations in filename order. Each file runs in its own transaction. Safe to call concurrently. */
 export async function migrate(db: Db, dir: string = MIGRATIONS_DIR): Promise<string[]> {
+  return migrateFrom(db, await loadMigrations(dir));
+}
+
+/**
+ * Apply the given migrations (sorted by name here) that are not applied yet. Each runs in its own transaction
+ * under a transaction-scoped advisory lock, so concurrent migrators are safe. Used directly where the SQL is
+ * bundled rather than read from disk (Cloudflare Workers).
+ */
+export async function migrateFrom(db: Db, migrations: readonly Migration[]): Promise<string[]> {
   await db.query(`CREATE TABLE IF NOT EXISTS schema_migrations (name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`);
-  const files = (await readdir(dir)).filter((f) => /^\d{4}_[a-z0-9_]+\.sql$/.test(f)).sort();
+  const sorted = [...migrations].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   const applied: string[] = [];
-  for (const file of files) {
-    const sql = await readFile(join(dir, file), 'utf8');
+  for (const { name, sql } of sorted) {
     const did = await db.transaction(async (tx) => {
       // Serialize concurrent migrators (several containers starting at once).
       await tx.query('SELECT pg_advisory_xact_lock(727274)');
-      const seen = await tx.query('SELECT 1 FROM schema_migrations WHERE name = $1', [file]);
+      const seen = await tx.query('SELECT 1 FROM schema_migrations WHERE name = $1', [name]);
       if (seen.rowCount > 0) return false;
       await tx.query(sql);
-      await tx.query('INSERT INTO schema_migrations (name) VALUES ($1)', [file]);
+      await tx.query('INSERT INTO schema_migrations (name) VALUES ($1)', [name]);
       return true;
     });
-    if (did) applied.push(file);
+    if (did) applied.push(name);
   }
   return applied;
 }
 
 /** Names of migration files that exist on disk but are not applied yet. */
 export async function pendingMigrations(db: Db, dir: string = MIGRATIONS_DIR): Promise<string[]> {
-  const files = (await readdir(dir)).filter((f) => /^\d{4}_[a-z0-9_]+\.sql$/.test(f)).sort();
+  const files = (await readdir(dir)).filter((f) => MIGRATION_FILE_PATTERN.test(f)).sort();
+  return pendingFrom(db, files);
+}
+
+/** The given migration names that are not recorded in schema_migrations (all of them when the table is missing). */
+export async function pendingFrom(db: Db, names: readonly string[]): Promise<string[]> {
   let applied = new Set<string>();
   try {
     const r = await db.query<{ name: string }>('SELECT name FROM schema_migrations');
@@ -107,7 +140,7 @@ export async function pendingMigrations(db: Db, dir: string = MIGRATIONS_DIR): P
   } catch {
     /* table missing: nothing applied yet */
   }
-  return files.filter((f) => !applied.has(f));
+  return [...names].sort().filter((f) => !applied.has(f));
 }
 
 /**

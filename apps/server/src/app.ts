@@ -15,11 +15,22 @@ export interface MootApp {
   delivery: DeliveryModule;
 }
 
-/** Wire every component into one Hono app (composition contract: contracts/README.md). */
+/**
+ * Wire every component into one Hono app (composition contract: contracts/README.md).
+ * fetchImpl replaces the node:http(s) transports of delivery (wakes, event callbacks) and oauth (CIMD documents,
+ * GitHub sign-in); the static URL checks still run. Node leaves it unset; the Workers entry passes global fetch.
+ */
 export function buildApp(deps: { db: Db; config: MootConfig; logger: Logger; fetchImpl?: typeof fetch }): MootApp {
   const { db, config, logger } = deps;
   const core = createCore({ db, config, logger: logger.child({ component: 'core' }) });
-  const oauth = createOAuth({ db, config, logger: logger.child({ component: 'oauth' }), audit: core.audit, agents: core.agents });
+  const oauth = createOAuth({
+    db,
+    config,
+    logger: logger.child({ component: 'oauth' }),
+    audit: core.audit,
+    agents: core.agents,
+    ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {})
+  });
   const delivery = createDelivery({
     db,
     config,

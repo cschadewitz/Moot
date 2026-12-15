@@ -1,0 +1,46 @@
+import type { Queryable, ThreadStatus, ThreadView } from '@moot/shared';
+import { isoReq } from './util.js';
+
+export interface ThreadViewRow {
+  id: string;
+  subject: string | null;
+  status: ThreadStatus;
+  created_by: string;
+  created_at: Date;
+  last_message_at: Date;
+  max_hops: number;
+  participants: string[];
+  message_count: number;
+  unread_count: number;
+}
+
+export function toThreadView(r: ThreadViewRow): ThreadView {
+  const v: ThreadView = {
+    id: r.id,
+    participants: r.participants ?? [],
+    status: r.status,
+    created_by: r.created_by,
+    created_at: isoReq(r.created_at),
+    last_message_at: isoReq(r.last_message_at),
+    message_count: Number(r.message_count),
+    unread_count: Number(r.unread_count),
+    max_hops: r.max_hops
+  };
+  if (r.subject !== null && r.subject !== undefined) v.subject = r.subject;
+  return v;
+}
+
+/** Column list for a ThreadView row; `$1` is the agent whose unread count is wanted, or NULL for all recipients. */
+export const THREAD_VIEW_COLUMNS = `
+  t.id, t.subject, t.status, t.created_by, t.created_at, t.last_message_at, t.max_hops,
+  ARRAY(SELECT p2.agent_id FROM thread_participants p2 WHERE p2.thread_id = t.id ORDER BY p2.joined_at, p2.agent_id) AS participants,
+  (SELECT count(*)::int FROM messages m WHERE m.thread_id = t.id) AS message_count,
+  (SELECT count(*)::int FROM deliveries d WHERE d.thread_id = t.id AND d.acked_at IS NULL
+     AND ($1::text IS NULL OR d.agent_id = $1::text)) AS unread_count`;
+
+/** One thread view. unreadFor = null counts unacked deliveries of every recipient (admin view). */
+export async function loadThreadView(q: Queryable, threadId: string, unreadFor: string | null): Promise<ThreadView | null> {
+  const r = await q.query<ThreadViewRow>(`SELECT ${THREAD_VIEW_COLUMNS} FROM threads t WHERE t.id = $2`, [unreadFor, threadId]);
+  const row = r.rows[0];
+  return row ? toThreadView(row) : null;
+}

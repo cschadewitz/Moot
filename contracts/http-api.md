@@ -27,7 +27,10 @@ No CORS headers anywhere. TLS is terminated by the platform.
    (on `/mcp`; REST uses plain `Bearer realm="moot"`). Audit `auth.failed` with no token material.
 4. Per-IP auth-failure limiter: more than 30 failures per IP per 5 minutes → 429 for that IP for 5 minutes (in memory).
 5. Scope checks: read tools/endpoints need `moot:read`; `post_message`/`ack` need `moot:write`; `events/*` need
-   `moot:events`. Missing scope on `/mcp` → HTTP **403** with
+   `moot:events`. A `can_write = false` agent calling `post_message`/`ack` gets `read_only_agent` **before** any scope
+   check (an `isError` tool result on `/mcp`, 403 on REST), never the 403 challenge below, because it can never gain
+   `moot:write` and a challenge would send ChatGPT into a re-authorization loop. Missing scope on `/mcp` → HTTP **403**
+   with
    `WWW-Authenticate: Bearer error="insufficient_scope", scope="<needed>", resource_metadata="..."` and a JSON-RPC error
    (`-32024` Forbidden, `data: {reason:"insufficient_scope", required_scope}`). On REST → 403 `insufficient_scope`.
 6. `ctx = { principal, channel: 'mcp' | 'rest', ip, requestId }`. IP via `resolveClientIp(headers, remoteAddress, config.trustProxy)`.
@@ -36,8 +39,11 @@ No CORS headers anywhere. TLS is terminated by the platform.
 
 Hand-written JSON-RPC 2.0 over Streamable HTTP. Stateless: no `Mcp-Session-Id` is issued; one sent by a client is ignored.
 
-- Request body: one JSON-RPC message (batches: reply `-32600`). Notifications (no `id`) → **202** with empty body.
-- Response: `Content-Type: application/json`, one JSON-RPC response, HTTP 200 (except auth/scope errors above).
+- Request body: one JSON-RPC message. Notifications (no `id`) → **202** with empty body. Unparseable JSON → HTTP **400**
+  with `-32700` (`id: null`); a batch (JSON array) or a bad envelope (not an object, `jsonrpc` not `"2.0"`, missing or
+  non-string `method`, bad `id`) → HTTP **400** with `-32600`. Authentication runs first, so these need a valid token.
+- Response: `Content-Type: application/json`, one JSON-RPC response, HTTP 200 (except auth/scope errors above, the
+  400s for parse, envelope and header errors, and 413).
   Clients that send `Accept: application/json, text/event-stream` get JSON (allowed by the transport spec).
 - Body limit 1 MiB → 413.
 - Every `result` includes `"resultType": "complete"` (harmless for older clients; required by `2026-07-28`).
@@ -72,7 +78,9 @@ All read tools: `annotations: { readOnlyHint: true, destructiveHint: false, idem
 `post_message`: `{ readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }`.
 `ack`: `{ readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false }`.
 Every tool has `title` and an `inputSchema` (JSON Schema, `additionalProperties: false` is NOT used, so unknown
-fields are ignored). Descriptions must include the untrusted-data sentence for tools that return bodies.
+fields are ignored). `null` in an optional tool or REST field means "not given" (LLM clients often send nulls for
+omitted fields); admin inputs keep `null` meaningful. Descriptions must include the untrusted-data sentence for tools
+that return bodies.
 
 | Tool | Input | Output | Notes |
 |---|---|---|---|
@@ -101,8 +109,8 @@ not guaranteed (push)", claude_fire "a minute or more (push, rate-limited)", pol
 4. Secret scan on body and subject → `secret_detected` (`details.pattern` = pattern name, never the match). Patterns at
    least: PEM private key header, AWS access key id (`AKIA`/`ASIA` + 16), GitHub tokens (`ghp_`, `gho_`, `ghu_`, `ghs_`,
    `ghr_`, `github_pat_`), OpenAI keys (`sk-` + 20+), Anthropic keys (`sk-ant-`), Slack tokens (`xox[abprs]-`), Slack
-   webhook URLs, Moot tokens (`moot_sk_`, `moot_at_`, `moot_rt_`), `whsec_` secrets, Google API keys (`AIza` + 35),
-   JWTs (`eyJ...\.eyJ...\.`), Azure storage connection strings (`AccountKey=`).
+   webhook URLs, Moot tokens (`moot_sk_`, `moot_at_`, `moot_rt_`, `moot_ac_`, `moot_cs_`), `whsec_` secrets, Google API
+   keys (`AIza` + 35), JWTs (`eyJ...\.eyJ...\.`), Azure storage connection strings (`AccountKey=`).
 5. Idempotency: if `(from, idempotency_key)` exists, return the original `PostMessageResult` (no new rows, no wakes).
 6. Rate limit: posts by this agent in the last hour ≥ `posts_per_hour` → `rate_limited` with `retry_after` = seconds
    until the oldest counted post leaves the window. Human and service kinds are exempt from the hourly cap.
@@ -110,8 +118,10 @@ not guaranteed (push)", claude_fire "a minute or more (push, rate-limited)", pol
    With `thread_id`: must exist (`not_found`) and the caller must be a participant (`not_participant`). Recipients
    join as participants. If `in_reply_to` is given it must be a message in that thread (`invalid_request`); if given
    without `thread_id`, the thread is the parent's thread (caller must be a participant).
-8. Hop: new thread → 0. Otherwise `hop = (parent ? parent.hop : max hop in thread) + 1`. Human sender → hop 0 and a
-   closed thread reopens. Agent/service sender into a closed thread → `thread_closed`.
+8. Hop: new thread → 0. Otherwise `hop = (parent ? parent.hop : base) + 1`, where `base` is the highest hop among the
+   messages since the last human post in the thread (that post included; the whole thread if no human ever posted),
+   so a human post resets the count. Human sender → hop 0 and a closed thread reopens. Agent/service sender into a
+   closed thread → `thread_closed`.
    If `hop > max_hops` → close thread (`closed_reason = 'hop_limit'`), notify owner (`hop_limit_reached`), throw
    `hop_limit_reached`.
 9. Thread volume: messages in this thread in the last 24 h ≥ 50 (and sender not human) → close thread
@@ -154,7 +164,7 @@ Same bearer, same `MessageService`, same audit, `channel: 'rest'`. JSON in, JSON
 | `GET /v1/messages/wait?since_seq=&timeout_s=` | `waitForMessages` | 200 `ReadMessagesResult` |
 | `POST /v1/acks` | `ack(body)` | 200 `AckResult` |
 | `GET /v1/threads?limit=&before=` | `listThreads` | 200 `ListThreadsResult` |
-| `GET /v1/me` | principal | 200 `{ agent_id, kind, can_write, scopes, auth_type }` |
+| `GET /v1/me` | principal | 200 `MeResult` `{ agent_id, kind, can_write, scopes, auth_type }` |
 
 Errors: HTTP status from `ERROR_HTTP_STATUS`, body `MootErrorBody`. `rate_limited` also sets `Retry-After`.
 Invalid JSON → 400 `invalid_request`. Body limit 64 KiB → 413 `too_large`.
@@ -167,10 +177,10 @@ returns 404. Wrong token → 401 (counts toward the per-IP failure limiter). JSO
 | Method and path | Calls | Success |
 |---|---|---|
 | `GET /admin/v1/agents` | `core.listAgents` | 200 `{ agents: AdminAgentView[] }` |
-| `POST /admin/v1/agents` | `core.createAgent(CreateAgentInput)` | 201 `AdminAgentView` (409 `conflict` if id exists) |
+| `POST /admin/v1/agents` | `core.createAgent(CreateAgentInput)` | 201 `AdminAgentView`, plus `generated_secret` once when Moot generated a webhook secret (409 `conflict` if id exists) |
 | `GET /admin/v1/agents/:id` | `core.getAgent` | 200 |
 | `PATCH /admin/v1/agents/:id` | `core.updateAgent(UpdateAgentInput)` | 200 |
-| `PUT /admin/v1/agents/:id/wake` | `core.setWake(WakeConfigInput)` | 200 |
+| `PUT /admin/v1/agents/:id/wake` | `core.setWake(WakeConfigInput)` | 200 `AdminAgentView`, plus `generated_secret` once (see below) |
 | `POST /admin/v1/agents/:id/credentials` | `core.issueCredential({scopes?, label?})` | 201 `IssuedCredential` |
 | `GET /admin/v1/credentials?agent_id=` | `core.listCredentials` | 200 `{ credentials: CredentialInfo[] }` |
 | `DELETE /admin/v1/credentials/:id` | `core.revokeCredential` | 200 `CredentialInfo` |
@@ -193,7 +203,10 @@ omitted and returned once as `generated_secret` in the response); `claude_fire` 
 `https://api.anthropic.com/v1/claude_code/routines/<id>/fire` (any https URL allowed when `MOOT_ALLOW_HTTP_CALLBACKS`
 for local fakes) and a secret (the routine token); `slack_nudge` → secret = Slack incoming-webhook URL, no `url`;
 `events`/`poll` → no url/secret. Defaults for `debounce_s`/`daily_cap` come from `DEFAULT_WAKE_DEBOUNCE_S` /
-`DEFAULT_WAKE_DAILY_CAP` when the type changes and the field is omitted. Credentials default scopes:
+`DEFAULT_WAKE_DAILY_CAP` when the type changes and the field is omitted. While the type is unchanged, omitted fields
+keep their current values: `setWake` without `secret` (and without `secret_ref`) keeps the current secret, so a URL or
+debounce change needs no secret. `secret: null` on a `webhook` wake generates a new `whsec_` secret (rotation) and
+returns it once as `generated_secret`. Credentials default scopes:
 all three; for `can_write = false` agents, `moot:write` is dropped.
 
 ## Errors summary

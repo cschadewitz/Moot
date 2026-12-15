@@ -13,10 +13,14 @@ is stored.
 | `moot_at_` | OAuth access token | oauth `/oauth/token` | 1 hour | oauth `tokens` |
 | `moot_rt_` | OAuth refresh token (rotating) | oauth `/oauth/token` | 30 days, single use | oauth (token endpoint only) |
 | `moot_ac_` | OAuth authorization code | oauth `/oauth/authorize` | 10 minutes, single use | oauth (token endpoint only) |
+| `moot_cs_` | OAuth confidential-client secret (DCR with `client_secret_post`/`_basic`) | oauth `/oauth/register` | Life of the client | oauth (token and revoke endpoints) |
+
+Every prefix above is also caught by core's secret scanner, so none can be posted in a message body.
 
 Verifier rules (both): unknown token → null; agent `status = 'disabled'` → null; update `last_used_at` and the agent's
-`last_seen_at` at most once per minute. Static: a token whose hash matches a **revoked** credential → null, audit
-`auth.revoked_token`, and `notifier.notifyOwner('revoked_token_used', ..., { dedupeKey: 'revoked:' + credentialId })`.
+`last_seen_at` at most once per minute. The OAuth verifier updates `last_seen_at` through
+`AgentDirectory.touchLastSeen(agentId, at?)` (core owns the `agents` table). Static: a token whose hash matches a
+**revoked** credential → null, audit `auth.revoked_token`, and `notifier.notifyOwner('revoked_token_used', ..., { dedupeKey: 'revoked:' + credentialId })`.
 OAuth: expired → null; a token for a client whose binding changed or was deleted → null.
 
 ## Scopes
@@ -47,11 +51,13 @@ Serves Dot (ChatGPT) and optionally Claude. Issuer = `PUBLIC_BASE_URL`. Resource
   (`none` default; `client_secret_post`/`client_secret_basic` get a generated `client_secret`, stored hashed),
   `grant_types`, `response_types`, `scope`, `application_type`, `logo_uri`/`client_uri` ignored. Redirect URIs must be
   `https://` or `http://localhost` / `http://127.0.0.1` (any port). Returns 201 with `client_id` (`mcl_<ULID>`),
-  `client_id_issued_at`, the registered metadata, and `client_secret` when issued. Rate limit: 20 registrations per IP
-  per hour. Unbound clients that never complete an authorization are deleted after 24 h.
+  `client_id_issued_at`, the registered metadata, and `client_secret` (`moot_cs_...`) when issued. Rate limit: 20
+  registrations per IP per hour, then **429** with `Retry-After` and an RFC 7591 error body. Unbound clients that never
+  complete an authorization are deleted after 24 h.
 - **CIMD**: a `client_id` that is an `https://` URL is a Client ID Metadata Document. Fetch it (SSRF-safe: https only,
   public addresses only, no redirects, 5 s timeout, ≤ 64 KiB), require its `client_id` to equal the URL, take
   `client_name` and `redirect_uris` from it, cache for 1 h. Stored as a client row with `registration = 'cimd'`.
+  CIMD clients must be public: a document whose `token_endpoint_auth_method` is anything but `none` is rejected.
 - Known callbacks (informational, do not hardcode): Claude `https://claude.ai/api/mcp/auth_callback`; ChatGPT uses
   `https://chatgpt.com/connector_platform_oauth_redirect` style URLs.
 
@@ -64,7 +70,9 @@ error page (never redirect). Other errors → redirect with `error`, `error_desc
 
 Owner sign-in (design Q14):
 - **Owner secret**: a form posting the password, compared with `safeEqual` against `MOOT_OWNER_SECRET`. 5 failures per IP per
-  15 minutes → locked for 15 minutes. Audit `oauth.owner_login`.
+  15 minutes → locked for 15 minutes. Audit `oauth.owner_login`. Lockouts and the DCR and CIMD-fetch rate limits are
+  stored in PostgreSQL (`oauth_lockouts`, `oauth_throttle_events`, keyed by salted IP hash), so they hold across
+  replicas and restarts.
 - **GitHub** (only if `MOOT_GITHUB_CLIENT_ID/SECRET` and `MOOT_OWNER_GITHUB_LOGIN` are set): "Sign in with GitHub" →
   `https://github.com/login/oauth/authorize` with `state`; callback `GET /oauth/github/callback` exchanges the code, reads
   `GET https://api.github.com/user`, and accepts only `login == MOOT_OWNER_GITHUB_LOGIN` (case-insensitive).
@@ -100,6 +108,13 @@ binding**:
 
 Accepts access or refresh token (+ client auth for confidential clients); always 200. Revoking a refresh token revokes
 its family.
+
+## Client IP
+
+Rate limits and audit IP hashes use the client IP from `resolveClientIp`. With `MOOT_TRUST_PROXY=false` (default) it is
+the socket address. With `MOOT_TRUST_PROXY=true` it is the **N-th `X-Forwarded-For` entry from the right**, where N is
+`MOOT_PROXY_HOPS` (default 1: Container Apps ingress; 2 behind Front Door, as Terraform sets it). The left-most entries
+are client-controlled and never trusted.
 
 ## Admin token and owner secret
 

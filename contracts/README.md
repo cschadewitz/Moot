@@ -51,7 +51,8 @@ const api = createApi({
 app.route('/', oauth.routes);   // /.well-known/oauth-*, /oauth/*
 app.route('/', api.routes);     // /mcp, /v1/*, /admin/v1/*
 app.route('/', ingest.routes);  // /ingest/*
-// dispatcher role: delivery.dispatcher.start(); setInterval(() => core.maintenance.runOnce(), 60_000)
+// dispatcher role: delivery.dispatcher.start(); setInterval(() => core.maintenance.runOnce(), 60_000);
+//                  oauth.cleanup() at most once an hour
 ```
 
 Exact shapes (each package's `src/index.ts` must export these names):
@@ -66,8 +67,16 @@ export interface Core {
 export function createCore(deps: CoreDeps): Core;
 
 // @moot/oauth
-export interface OAuthDeps { db: Db; config: MootConfig; logger: Logger; audit: AuditLog; agents: AgentDirectory }
-export interface OAuthModule { routes: Hono; tokens: TokenVerifier; clients: OAuthClientAdmin }
+export interface OAuthDeps {
+  db: Db; config: MootConfig; logger: Logger; audit: AuditLog; agents: AgentDirectory;
+  /** Test hook: transport for CIMD fetches and GitHub sign-in calls (URL/address checks still apply). */ fetchImpl?: typeof fetch;
+  /** Test hook: clock for expiries, lockouts and rate limits. */ clock?: () => Date;
+}
+export interface OAuthModule {
+  routes: Hono; tokens: TokenVerifier; clients: OAuthClientAdmin;
+  /** Delete stale unbound clients, expired codes and tokens, old rate-limit rows. The dispatcher calls it hourly. */
+  cleanup(now?: Date): Promise<CleanupResult>;
+}
 export function createOAuth(deps: OAuthDeps): OAuthModule;
 
 // @moot/delivery
@@ -76,10 +85,14 @@ export interface DeliveryDeps {
   /** Test hook: replaces the SSRF-safe fetch. */ fetchImpl?: typeof fetch;
 }
 export interface DeliveryModule { events: EventsService; dispatcher: WakeDispatcher }
-export function createDelivery(deps: DeliveryDeps): DeliveryModule;
+/** options: test knobs (now, timeoutMs, resolve, leaseMs, stopGraceMs), see events-and-wake.md "Testing expectations". */
+export function createDelivery(deps: DeliveryDeps, options?: DeliveryOptions): DeliveryModule;
 
 // @moot/ingest
-export interface IngestDeps { db: Db; config: MootConfig; logger: Logger; audit: AuditLog; agents: AgentDirectory; messages: MessageService }
+export interface IngestDeps {
+  db: Db; config: MootConfig; logger: Logger; audit: AuditLog; agents: AgentDirectory; messages: MessageService;
+  /** Test hook: clock for signature timestamps and de-duplication pruning. */ now?: () => Date;
+}
 export interface IngestModule { routes: Hono; sources: IngestSourceAdmin }
 export function createIngest(deps: IngestDeps): IngestModule;
 
@@ -92,6 +105,10 @@ export interface ApiDeps {
 export interface ApiModule { routes: Hono }
 export function createApi(deps: ApiDeps): ApiModule;
 ```
+
+`AgentDirectory` (in `@moot/shared` `interfaces.ts`, implemented by core) also has
+`touchLastSeen(agentId, at?)`, which records that an agent authenticated (`agents.last_seen_at`, throttled to once a
+minute); the OAuth token verifier uses it so OAuth agents show a `last_seen` like static-token agents.
 
 `Hono` is the class from the `hono` package (root-pinned `^5`). Routes are registered with absolute
 paths (e.g. `routes.post('/mcp', ...)`) so mounting at `/` works. A package must not register routes

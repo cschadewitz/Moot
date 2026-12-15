@@ -8,6 +8,7 @@
 #   SKIP_BUILD=1   reuse dist/worker.js
 #   KEEP_DB=1      keep the database afterwards
 #   EXTRA_VARS     extra KEY=VALUE lines for the Worker (e.g. MOOT_DISPATCH_AFTER_POST=false)
+#   EMAIL_RELAY=1  also run apps/email-relay on port 8788 and deliver test mail through it (needs its bundle)
 set -euo pipefail
 
 worker_dir="$(cd "$(dirname "$0")/.." && pwd)"
@@ -66,7 +67,7 @@ curl -sf "http://127.0.0.1:$PORT/healthz" >/dev/null || { echo "worker did not s
 echo "worker running on http://127.0.0.1:$PORT (workerd $(cd "$worker_dir" && npx workerd --version 2>/dev/null | awk '{print $2}'))"
 
 status=0
-MOOT_URL="http://127.0.0.1:$PORT" MOOT_ADMIN_TOKEN="$admin_token" MOOT_SMOKE_DATABASE_URL="$db_url" \
+MOOT_URL="http://127.0.0.1:$PORT" MOOT_ADMIN_TOKEN="$admin_token" MOOT_SMOKE_DATABASE_URL="$db_url" MOOT_SMOKE_EMAIL_RELAY="${EMAIL_RELAY:-0}" \
   node "$worker_dir/scripts/smoke.mjs" || status=$?
 
 if [[ "${SHOW_LOG:-0}" == "1" || $status -ne 0 ]]; then echo "--- wrangler log ---"; grep -v '^\s*$' "$tmp/wrangler.log" | grep -v 'cdn-cgi/local/explorer' | tail -n 80; fi

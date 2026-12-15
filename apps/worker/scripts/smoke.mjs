@@ -13,12 +13,16 @@
  *   MOOT_SMOKE_DATABASE_URL   direct Postgres URL of the Worker's database (optional; enables the migration and
  *                             LISTEN checks)
  *   MOOT_SMOKE_RECEIVER_HOST  host the Worker can reach the local wake receiver on (default 127.0.0.1)
+ *   MOOT_SMOKE_EMAIL_RELAY=1  also start apps/email-relay (dist/email-relay.js) under wrangler dev on port 8788,
+ *                             wired to a new email ingest source, and deliver test mail to it
  *
  * Exits 0 when every check passes. Prints one line per check. The Worker must allow http:// and private wake URLs
  * (MOOT_ALLOW_HTTP_CALLBACKS / MOOT_ALLOW_PRIVATE_CALLBACKS = true, as in wrangler.toml), local runs only.
  */
 import { createHmac, randomBytes } from 'node:crypto';
-import { readdirSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { createServer } from 'node:http';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -123,6 +127,101 @@ function verifySignature(secret, wake) {
     .some((s) => s === `v1,${expected}`);
 }
 
+// ---------------------------------------------------------------------------
+// Email relay (optional): Email Routing -> apps/email-relay -> /ingest/email/:id
+// ---------------------------------------------------------------------------
+const REPO = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
+const CF_AR = 'mx.cloudflare.net; dkim=pass header.d=example.com header.s=s1; dmarc=pass header.from=example.com; spf=pass smtp.mailfrom=dot@example.com';
+
+function testMail({ topAuth, subject, body, id }) {
+  return [
+    `Authentication-Results: ${topAuth}`,
+    'Received: from mail.example.com (mail.example.com [192.0.2.1]) by mx.cloudflare.net with ESMTPS',
+    'Received: from laptop by mail.example.com with ESMTPSA',
+    'Authentication-Results: mx.cloudflare.net; spf=pass smtp.mailfrom=dot@example.com; dkim=pass header.d=example.com',
+    'From: Dot <dot@example.com>',
+    'To: Moot <moot@example.net>',
+    `Subject: ${subject}`,
+    `Message-ID: <${id}@example.com>`,
+    `Date: ${new Date().toUTCString()}`,
+    'MIME-Version: 1.0',
+    'Content-Type: text/plain; charset=utf-8',
+    '',
+    body,
+    ''
+  ].join('\r\n');
+}
+
+async function emailRelayPhase(sfx) {
+  const dot = `dot-${sfx}`;
+  const casey = `casey-${sfx}`;
+  for (const a of [
+    { id: dot, display_name: 'Dot', provider: 'openai', kind: 'agent', wake: { type: 'poll' } },
+    { id: casey, display_name: 'Casey', provider: 'human', kind: 'human', wake: { type: 'poll' } }
+  ]) {
+    const c = await http('POST', '/admin/v1/agents', { token: ADMIN, body: a });
+    if (c.status !== 201) throw new Error(`create agent ${a.id}: HTTP ${c.status} ${c.text}`);
+  }
+  const cred = await http('POST', `/admin/v1/agents/${casey}/credentials`, { token: ADMIN, body: { label: 'smoke' } });
+  const caseyToken = cred.json?.token;
+  const src = await http('POST', '/admin/v1/ingest-sources', {
+    token: ADMIN,
+    body: { kind: 'email', agent_id: dot, config: { format: 'json_hmac', allowed_from: 'dot@example.com', moot_address: 'moot@example.net', default_to: [casey] } }
+  });
+  if (src.status !== 201 || !src.json?.secret) throw new Error(`create ingest source: HTTP ${src.status} ${src.text}`);
+  check('admin: email ingest source created', true, src.json.id);
+
+  const tmp = mkdtempSync(join(tmpdir(), 'moot-relay-'));
+  writeFileSync(join(tmp, 'relay.env'), `MOOT_INGEST_SECRET=${src.json.secret}\n`);
+  const relayPort = 8788;
+  const relay = spawn(
+    join(REPO, 'node_modules', '.bin', 'wrangler'),
+    ['dev', '--local', '--ip', '127.0.0.1', '--port', String(relayPort), '--inspector-port', '9231', '--show-interactive-dev-session=false',
+      '--var', `MOOT_INGEST_URL:${BASE}/ingest/email/${src.json.id}`, '--env-file', join(tmp, 'relay.env')],
+    { cwd: join(REPO, 'apps', 'email-relay'), env: { ...process.env, CLOUDFLARE_CF_FETCH_ENABLED: 'false', WRANGLER_HIDE_BANNER: 'true', WRANGLER_SEND_METRICS: 'false' }, stdio: ['ignore', 'pipe', 'pipe'], detached: true }
+  );
+  let relayLog = '';
+  relay.stdout.on('data', (d) => (relayLog += d));
+  relay.stderr.on('data', (d) => (relayLog += d));
+  const RELAY = `http://127.0.0.1:${relayPort}`;
+  const deliver = async (raw) => {
+    const r = await fetch(`${RELAY}/cdn-cgi/local/email?from=${encodeURIComponent('dot@example.com')}&to=${encodeURIComponent('moot@example.net')}&format=json`, { method: 'POST', body: raw });
+    const text = await r.text();
+    try {
+      return { status: r.status, ...JSON.parse(text) };
+    } catch {
+      return { status: r.status, outcome: text.trim() };
+    }
+  };
+  try {
+    let up = false;
+    for (let i = 0; i < 60 && !up; i++) {
+      await sleep(1000);
+      up = await fetch(`${RELAY}/`).then(() => true, () => false);
+    }
+    if (!up) throw new Error(`email relay did not start: ${relayLog.slice(-800)}`);
+
+    const good = await deliver(testMail({ topAuth: CF_AR, subject: 'Status from Dot', body: 'All three items are done.\n\nOn Mon, Casey wrote:\n> please finish', id: `ok-${sfx}` }));
+    const inbox = await http('GET', '/v1/messages', { token: caseyToken });
+    const msg = inbox.json?.messages?.find((m) => m.from === dot);
+    check('email relay: Cloudflare-verified mail reaches Moot as the source agent', good.status === 200 && !good.rejectReason && msg?.body === 'All three items are done.' && msg?.subject === 'Status from Dot',
+      `relay outcome=${good.outcome}${good.rejectReason ? ` reject=${good.rejectReason}` : ''}; casey got ${JSON.stringify(msg?.body)}`);
+
+    // Cloudflare's own (top) result says SPF failed; a forged "pass" lower down must not be used.
+    const forged = await deliver(testMail({ topAuth: CF_AR.replace('spf=pass', 'spf=fail'), subject: 'Forged', body: 'forged', id: `forged-${sfx}` }));
+    const after = await http('GET', '/v1/messages', { token: caseyToken });
+    const leaked = after.json?.messages?.some((m) => m.body === 'forged');
+    check('email relay: SPF fail from Cloudflare is rejected (forged pass below is ignored)', !!forged.rejectReason && !leaked, `reject=${forged.rejectReason}`);
+  } finally {
+    try {
+      process.kill(-relay.pid, 'SIGTERM');
+    } catch {
+      relay.kill('SIGTERM');
+    }
+    rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
 const db = DB_URL ? new pg.Client({ connectionString: DB_URL }) : null;
 if (db) await db.connect();
 
@@ -187,9 +286,6 @@ try {
   const post1 = await http('POST', '/v1/messages', { token: tokens[id.alice], body: { to: id.bob, subject: 'smoke', body: 'hello from the Worker smoke test', intent: 'request' } });
   const post1At = Date.now();
   check('REST POST /v1/messages', post1.status === 201 && typeof post1.json?.message_id === 'string', `HTTP ${post1.status} seq=${post1.json?.seq}`);
-  const read = await mcpTool(tokens[id.bob], 'read_messages', {});
-  const got = read.messages?.find((m) => m.id === post1.json?.message_id);
-  check('MCP tools/call read_messages returns the post', !!got && got.body === 'hello from the Worker smoke test', `messages=${read.messages?.length}`);
 
   const afterPost = await waitForWakes(1, 5000);
   let cronOnly = false;
@@ -199,10 +295,20 @@ try {
     cronOnly = true; // MOOT_DISPATCH_AFTER_POST=false: the cron handler sends it
     const s = await triggerScheduled();
     const ok = s.status === 200 && (await waitForWakes(1, 10000));
-    check('webhook wake sent by the scheduled handler (dispatch after post is off)', ok, `${s.path} HTTP ${s.status} ${s.outcome}`);
+    let detail = '';
+    if (!ok) {
+      const wl0 = await http('GET', `/admin/v1/wakes?agent_id=${id.bob}`, { token: ADMIN });
+      detail = `; outbox: ${JSON.stringify((wl0.json?.wakes ?? []).map((w) => [w.status, w.next_attempt_at, w.last_error]))}`;
+    }
+    check('webhook wake sent by the scheduled handler (dispatch after post is off)', ok, `${s.path} HTTP ${s.status} ${s.outcome}${detail}`);
   }
   const w1 = wakes[0] ? JSON.parse(wakes[0].body) : null;
   check('wake 1 payload and Standard Webhooks signature', !!w1 && w1.type === 'moot.wake' && w1.agent_id === id.bob && w1.newest_seq === post1.json?.seq && verifySignature(bobSecret, wakes[0]), `event_id=${w1?.event_id}`);
+
+  // Read after the wake: the dispatcher skips wakes for mail that was already read (already_read).
+  const read = await mcpTool(tokens[id.bob], 'read_messages', {});
+  const got = read.messages?.find((m) => m.id === post1.json?.message_id);
+  check('MCP tools/call read_messages returns the post', !!got && got.body === 'hello from the Worker smoke test', `messages=${read.messages?.length}`);
 
   // Bob's debounce is 8 s: a second post now must not wake him until the cron handler runs after the debounce.
   let post3 = null;
@@ -246,7 +352,10 @@ try {
   }
   const wl = await http('GET', `/admin/v1/wakes?agent_id=${id.bob}`, { token: ADMIN });
   const sentRows = (wl.json?.wakes ?? []).filter((w) => w.status === 'sent').length;
-  check('admin wake log shows the wakes as sent', wl.status === 200 && sentRows >= 2, `sent rows=${sentRows}`);
+  const expectedSent = cronOnly ? 1 : 2;
+  check('admin wake log shows the wakes as sent', wl.status === 200 && sentRows >= expectedSent, `sent rows=${sentRows}`);
+
+  if (process.env.MOOT_SMOKE_EMAIL_RELAY === '1') await emailRelayPhase(sfx);
 
   // -------------------------------------------------------------------------
   // Client IP from CF-Connecting-IP: the per-IP auth-failure limiter

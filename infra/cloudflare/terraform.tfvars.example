@@ -1,0 +1,46 @@
+# Copy to terraform.tfvars (git-ignored) and fill in. Export the API token instead of writing it here:
+#   export CLOUDFLARE_API_TOKEN=...
+
+cloudflare_account_id = "0123456789abcdef0123456789abcdef"
+
+# Public hostname: workers.dev (needs your account's subdomain) and/or a custom domain on a zone in the account.
+workers_dev_enabled   = true
+workers_dev_subdomain = "acme" # https://moot.acme.workers.dev
+# custom_domain = "moot.example.com"
+# zone_id       = "fedcba9876543210fedcba9876543210"
+
+# PostgreSQL 16 reachable over the internet with TLS (Neon, Supabase, the Azure Flexible Server from
+# infra/terraform, ...). Either one URL ...
+database_url = "postgres://moot:CHANGE_ME@db.example.com:5432/moot"
+# ... or separate values (use these when the password has characters that need URL escaping):
+# database_host     = "db.example.com"
+# database_port     = 5432
+# database_name     = "moot"
+# database_user     = "moot"
+# database_password = "CHANGE_ME"
+
+# Moot settings
+notify_agent = "grok"
+# log_level            = "info"
+# retention_body_days  = 30
+# retention_audit_days = 180
+# wake_secrets = { MOOT_WAKE_SECRET_GROK = "whsec_..." }
+
+# Secrets are generated when left out. Set encryption_key to the Azure deployment's key if both share a database.
+# encryption_key = "base64 of 32 bytes"
+
+# Optional GitHub sign-in on the OAuth authorize page (all three or none)
+# github_client_id     = "Iv1.0123456789abcdef"
+# github_client_secret = "..."
+# owner_github_login   = "casey"
+
+# Optional edge rate limit on custom_domain (keep provider egress ranges exempt; see README.md)
+# rate_limit_enabled      = true
+# rate_limit_exempt_cidrs = ["<Anthropic egress CIDR>", "<OpenAI egress CIDR>"]
+
+# Optional email relay (second apply, after creating the email ingest source)
+# email_relay_enabled      = true
+# email_relay_address      = "moot@example.com"
+# email_ingest_source_id   = "ing_01J0000000000000000000000"
+# email_ingest_secret      = "..."
+# email_relay_allowed_from = "dot@example.com"

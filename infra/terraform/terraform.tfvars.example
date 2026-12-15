@@ -1,0 +1,70 @@
+# Copy to terraform.tfvars (git-ignored) and edit. Every setting is optional;
+# see variables.tf for the full list, descriptions and validation rules.
+
+# subscription_id = "00000000-0000-0000-0000-000000000000" # or export ARM_SUBSCRIPTION_ID
+location    = "eastus2"
+name_prefix = "moot" # apps: moot-api, moot-dispatcher
+
+tags = {
+  environment = "prod"
+}
+
+# --- Image ------------------------------------------------------------------
+# First apply: run with -var deploy_apps=false, build the image, then apply
+# again (README.md, "First deployment").
+# image_tag = "1a2b3c4"                           # one tag per build, e.g. the git commit
+# image     = "ghcr.io/example/moot:1a2b3c4"     # use an image from elsewhere instead
+
+# --- Moot settings ----------------------------------------------------------
+notify_agent = "grok" # MOOT_NOTIFY_AGENT: who receives owner alerts
+# log_level            = "info"
+# retention_body_days  = 30
+# retention_audit_days = 180
+# extra_env = {
+#   MOOT_WAKE_NO_READ_ALERT_SECONDS = "7200"
+# }
+
+# Wake secrets for agents whose wake_secret_ref is env:NAME. Each becomes a Key
+# Vault secret and an environment variable NAME on both apps. Prefer passing
+# them with TF_VAR_wake_secrets='{"MOOT_WAKE_SECRET_GROK":"..."}' rather than
+# writing them here.
+# wake_secrets = {
+#   MOOT_WAKE_SECRET_GROK = "replace-me"
+# }
+
+# Optional GitHub sign-in on the OAuth authorize page (all three or none).
+# github_client_id     = "Iv1.0123456789abcdef"
+# github_client_secret = "set via TF_VAR_github_client_secret"
+# owner_github_login   = "your-github-login"
+
+# Secrets are generated when unset. Supply encryption_key only to keep the key
+# of an existing Moot database (base64 of 32 bytes: openssl rand -base64 32).
+# encryption_key = "..."
+
+# --- Sizing -----------------------------------------------------------------
+# api_cpu          = 0.25 # memory is twice this in GiB
+# api_min_replicas = 1
+# api_max_replicas = 3
+# dispatcher_cpu   = 0.25
+
+# --- Database ---------------------------------------------------------------
+# postgres_sku_name              = "B_Standard_B1ms"
+# postgres_storage_mb            = 32768
+# postgres_backup_retention_days = 7
+# postgres_allowed_ip_ranges = {
+#   home = { start_ip_address = "203.0.113.7", end_ip_address = "203.0.113.7" }
+# }
+
+# --- Key Vault --------------------------------------------------------------
+# key_vault_purge_protection_enabled = true # recommended once you keep this deployment
+
+# --- Custom domain / Front Door ---------------------------------------------
+# custom_domain                   = "moot.example.com"
+# custom_domain_validation_method = "CNAME"
+# front_door_enabled              = false
+# front_door_waf_mode             = "Prevention"
+
+# --- Private networking (bring your own VNet) -------------------------------
+# container_apps_subnet_id     = "/subscriptions/.../virtualNetworks/vnet-moot/subnets/snet-apps"
+# postgres_delegated_subnet_id = "/subscriptions/.../virtualNetworks/vnet-moot/subnets/snet-db"
+# postgres_private_dns_zone_id = "/subscriptions/.../privateDnsZones/moot.private.postgres.database.azure.com"

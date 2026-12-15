@@ -45,6 +45,8 @@ export interface DeliveryOptions {
   resolve?: (hostname: string) => Promise<ResolvedAddress[]>;
   /** Per-agent dispatcher lease in ms (default 120 000). */
   leaseMs?: number;
+  /** How long dispatcher.stop() waits for an in-flight pass before aborting its requests (default 5 000). */
+  stopGraceMs?: number;
 }
 
 export function createDelivery(deps: DeliveryDeps, options: DeliveryOptions = {}): DeliveryModule {
@@ -78,7 +80,8 @@ export function createDelivery(deps: DeliveryDeps, options: DeliveryOptions = {}
     box,
     send,
     now,
-    ...(options.leaseMs !== undefined ? { leaseMs: options.leaseMs } : {})
+    ...(options.leaseMs !== undefined ? { leaseMs: options.leaseMs } : {}),
+    ...(options.stopGraceMs !== undefined ? { stopGraceMs: options.stopGraceMs } : {})
   });
   return { events, dispatcher };
 }

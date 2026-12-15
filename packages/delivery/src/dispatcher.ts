@@ -9,6 +9,7 @@
 import { randomBytes } from 'node:crypto';
 import {
   isValidWebhookSecret,
+  LIMITS,
   signWebhook,
   type Agent,
   type AgentDirectory,
@@ -21,7 +22,13 @@ import {
   type WakeDispatcher
 } from '@moot/shared';
 import { claudeFireText, eventBody, slackNudgeBody, summarize, webhookBody, type WakeItem } from './adapters.js';
-import { EVENTS_NO_SUBSCRIPTION_WAIT_MS, EXPIRED_SUBSCRIPTION_RETENTION_MS, USER_AGENT, VERIFICATION_CACHE_MS } from './constants.js';
+import {
+  EVENTS_NO_SUBSCRIPTION_WAIT_MS,
+  EVENTS_RECHECK_MS,
+  EXPIRED_SUBSCRIPTION_RETENTION_MS,
+  USER_AGENT,
+  VERIFICATION_CACHE_MS
+} from './constants.js';
 import type { Sender } from './outbound.js';
 import { backoffMs, classify, MAX_ATTEMPTS, RATE_LIMIT_ATTEMPT_WINDOW_MS, type Verdict } from './retry.js';
 
@@ -39,6 +46,8 @@ const MAX_AGENTS_PER_PASS = 200;
 const AGENT_CONCURRENCY = 4;
 /** How often rows left in 'sending' by a crashed dispatcher are looked for. */
 const STALE_SWEEP_INTERVAL_MS = 60_000;
+/** stop() lets an in-flight pass finish for this long, then aborts its outbound requests. */
+const DEFAULT_STOP_GRACE_MS = 5_000;
 
 export interface DispatcherDeps {
   db: Db;
@@ -52,6 +61,8 @@ export interface DispatcherDeps {
   now: () => Date;
   /** Per-agent lease length. Must exceed the longest per-agent pass (5 subscriptions x 10 s timeout). */
   leaseMs?: number;
+  /** How long stop() waits for an in-flight pass before aborting its requests (default 5 s). */
+  stopGraceMs?: number;
 }
 
 interface DueRow extends WakeItem {
@@ -106,11 +117,15 @@ async function runPool<T>(items: T[], limit: number, fn: (item: T) => Promise<vo
 }
 
 export function createWakeDispatcher(deps: DispatcherDeps): WakeDispatcher {
-  const { db, config, audit, agents, notifier, box, send } = deps;
+  const { db, config, audit, agents, notifier, box } = deps;
   const log = deps.logger;
   const leaseMs = deps.leaseMs ?? 120_000;
   const instanceId = `disp_${randomBytes(8).toString('hex')}`;
   let lastStaleSweep = 0;
+  /** Aborts outbound requests when stop() runs out of patience. Replaced on each start(). */
+  let abort = new AbortController();
+  let stopping = false;
+  const send: Sender = (url, init) => deps.send(url, { ...init, signal: abort.signal });
 
   // -------------------------------------------------------------------------
   // Row state transitions
@@ -351,9 +366,11 @@ export function createWakeDispatcher(deps: DispatcherDeps): WakeDispatcher {
       await skip(agentId, byIntent, 'skip_intent', now, stats);
       rows = rows.filter((r) => !byIntent.includes(r));
       // 3. Already read or acked (or no delivery at all): nothing to wake for.
-      const done = rows.filter((r) => !r.hasDelivery || r.deliveredAt !== null || r.ackedAt !== null);
+      const orphan = rows.filter((r) => !r.hasDelivery);
+      await skip(agentId, orphan, 'no_delivery', now, stats);
+      const done = rows.filter((r) => r.hasDelivery && (r.deliveredAt !== null || r.ackedAt !== null));
       await skip(agentId, done, 'already_read', now, stats);
-      rows = rows.filter((r) => !done.includes(r));
+      rows = rows.filter((r) => !done.includes(r) && !orphan.includes(r));
       if (rows.length === 0) return;
 
       // Agent-level backoff after a failed wake: everything waits for the retry.
@@ -429,6 +446,7 @@ export function createWakeDispatcher(deps: DispatcherDeps): WakeDispatcher {
       return skip(agent.id, rows, 'poll', now, stats);
     }
 
+    if (Buffer.byteLength(body, 'utf8') > LIMITS.maxWebhookBodyBytes) return markDead(agent, agent.id, rows, 'too_large', null, now, stats, 0);
     await markSending(rows, now);
     const outcome = await send(url, { headers, body });
     const verdict = classify(outcome, now, { noRetryAfterSend: type === 'claude_fire' });
@@ -497,6 +515,10 @@ export function createWakeDispatcher(deps: DispatcherDeps): WakeDispatcher {
         continue;
       }
       const b = eventBody(matching, now);
+      if (Buffer.byteLength(b.body, 'utf8') > LIMITS.maxWebhookBodyBytes) {
+        for (const r of matching) permanent.set(r.id, { kind: 'permanent', status: null, error: 'too_large' });
+        continue;
+      }
       const headers = {
         ...signWebhook(secrets, b.eventId, b.body, Math.floor(now.getTime() / 1000)),
         'x-mcp-subscription-id': sub.id,
@@ -555,9 +577,11 @@ export function createWakeDispatcher(deps: DispatcherDeps): WakeDispatcher {
     for (const g of failedRows.values()) await markFailed(agent, g.rows, g.verdict, state, now, stats);
     for (const [t, rs] of waits) await defer(rs, new Date(t), now);
     for (const g of deadRows.values()) await markDead(agent, agent.id, g.rows, g.verdict.error, g.verdict.status, now, stats);
-    // No active subscription matches: keep waiting (checked again each pass) for up to 24 h, then skip.
+    // No active subscription matches: keep waiting for up to 24 h, then skip. Rows are re-checked every
+    // minute, and at once when the agent subscribes (events/subscribe pulls them forward).
     const expired = unmatched.filter((r) => r.createdAt.getTime() <= now.getTime() - EVENTS_NO_SUBSCRIPTION_WAIT_MS);
     await skip(agent.id, expired, 'no_subscription', now, stats);
+    await defer(unmatched.filter((r) => !expired.includes(r)), plus(now, EVENTS_RECHECK_MS), now);
   }
 
   // -------------------------------------------------------------------------
@@ -595,7 +619,10 @@ export function createWakeDispatcher(deps: DispatcherDeps): WakeDispatcher {
   // -------------------------------------------------------------------------
 
   async function runOnce(nowArg?: Date): Promise<Stats> {
-    const now = nowArg ?? deps.now();
+    // An explicit time (tests) is used for the whole pass; otherwise each agent reads the clock when its turn
+    // comes, so leases and signature timestamps stay fresh in long passes.
+    const clockNow = (): Date => nowArg ?? deps.now();
+    const now = clockNow();
     const stats: Stats = { sent: 0, failed: 0, skipped: 0 };
     const sweepStale = now.getTime() - lastStaleSweep >= STALE_SWEEP_INTERVAL_MS || now.getTime() < lastStaleSweep;
     if (sweepStale) lastStaleSweep = now.getTime();
@@ -611,8 +638,9 @@ export function createWakeDispatcher(deps: DispatcherDeps): WakeDispatcher {
       [now, new Date(now.getTime() - leaseMs), sweepStale, MAX_AGENTS_PER_PASS]
     );
     await runPool(due.rows, AGENT_CONCURRENCY, async ({ agent_id }) => {
+      if (stopping) return;
       try {
-        await processAgent(agent_id, now, stats);
+        await processAgent(agent_id, clockNow(), stats);
       } catch (e) {
         log.error('wake pass failed for agent', { agent: agent_id, error: (e as Error).message });
       }
@@ -622,7 +650,7 @@ export function createWakeDispatcher(deps: DispatcherDeps): WakeDispatcher {
       ['subscription_cleanup', subscriptionCleanup]
     ] as const) {
       try {
-        await monitor(now);
+        await monitor(clockNow());
       } catch (e) {
         log.error('monitor failed', { monitor: name, error: (e as Error).message });
       }
@@ -648,13 +676,33 @@ export function createWakeDispatcher(deps: DispatcherDeps): WakeDispatcher {
     start(): void {
       if (!stopped) return;
       stopped = false;
+      stopping = false;
+      if (abort.signal.aborted) abort = new AbortController();
       timer = setTimeout(() => void tick(), 0);
     },
     async stop(): Promise<void> {
       stopped = true;
+      stopping = true;
       if (timer) clearTimeout(timer);
       timer = null;
-      if (inFlight) await inFlight;
+      const pass = inFlight;
+      if (!pass) return;
+      let graceTimer: NodeJS.Timeout | undefined;
+      const finished = await Promise.race([
+        pass.then(() => true),
+        new Promise<boolean>((resolve) => {
+          graceTimer = setTimeout(() => resolve(false), deps.stopGraceMs ?? DEFAULT_STOP_GRACE_MS);
+        })
+      ]);
+      if (graceTimer) clearTimeout(graceTimer);
+      if (!finished) {
+        log.warn('stopping dispatcher: aborting in-flight wakes');
+        abort.abort();
+        await pass;
+      }
+      // Ready for a later start() or direct runOnce() calls.
+      stopping = false;
+      if (abort.signal.aborted) abort = new AbortController();
     }
   };
 }

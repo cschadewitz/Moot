@@ -13,3 +13,5 @@ export const SECRET_ROTATION_OVERLAP_MS = 10 * 60 * 1000;
 export const EXPIRED_SUBSCRIPTION_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 /** Events rows with no matching subscription wait this long, then are skipped. */
 export const EVENTS_NO_SUBSCRIPTION_WAIT_MS = 24 * 60 * 60 * 1000;
+/** Events rows with no matching subscription are re-checked this often (and at once on subscribe). */
+export const EVENTS_RECHECK_MS = 60 * 1000;

@@ -295,6 +295,11 @@ export function createEventsService(deps: EventsServiceDeps): EventsService {
         throw e;
       });
 
+      // Rows that were waiting for a subscription become due now (the dispatcher re-applies debounce and caps).
+      await db.query(
+        `UPDATE wake_outbox SET next_attempt_at = $2 WHERE agent_id = $1 AND status = 'pending' AND next_attempt_at > $2`,
+        [agentId, now()]
+      );
       await audit.record({ ...auditBase(ctx), action: 'events.subscribe', target: id, ok: true });
       return { id, refreshBefore: refreshBefore.toISOString(), cursor: null, truncated: false };
     },

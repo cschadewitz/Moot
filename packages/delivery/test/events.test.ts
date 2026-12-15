@@ -68,8 +68,9 @@ describe('events/list', () => {
   });
   it('rejects agents whose wake type is not events', async () => {
     const d = make();
-    for (const call of [d.events.list(ctxFor('grok'), {}), d.events.subscribe(ctxFor('grok'), {}), d.events.unsubscribe(ctxFor('grok'), {})]) {
-      const e = await rpcError(call);
+    const calls = [() => d.events.list(ctxFor('grok'), {}), () => d.events.subscribe(ctxFor('grok'), {}), () => d.events.unsubscribe(ctxFor('grok'), {})];
+    for (const call of calls) {
+      const e = await rpcError(call());
       expect(e.code).toBe(RPC.Forbidden);
       expect(e.message).toBe('Forbidden');
       expect(e.data).toEqual({ reason: 'events_not_enabled' });

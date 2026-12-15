@@ -17,7 +17,7 @@ export type SendOutcome =
   | { kind: 'response'; status: number; headers: Headers; body: string }
   | { kind: 'error'; reason: SafeFetchReason; requestSent: boolean };
 
-export type Sender = (url: string, init: { headers: Record<string, string>; body: string }) => Promise<SendOutcome>;
+export type Sender = (url: string, init: { headers: Record<string, string>; body: string; signal?: AbortSignal }) => Promise<SendOutcome>;
 
 export interface SenderOptions {
   config: Pick<MootConfig, 'allowHttpCallbacks' | 'allowPrivateCallbacks'>;
@@ -28,6 +28,7 @@ export interface SenderOptions {
 
 /** Reasons that prove the request never left Moot (safe to retry even for claude_fire). */
 const PRE_SEND: ReadonlySet<SafeFetchReason> = new Set(['invalid_url', 'blocked_address', 'dns_error', 'connection_refused', 'tls_error']);
+// Note: with a fetchImpl an abort or timeout is treated as "may have been sent".
 
 async function readCapped(res: Response, max: number): Promise<string> {
   if (!res.body) return '';
@@ -71,7 +72,7 @@ export function createSender(opts: SenderOptions): Sender {
           headers,
           body: init.body,
           redirect: 'manual',
-          signal: AbortSignal.timeout(timeoutMs)
+          signal: init.signal ? AbortSignal.any([AbortSignal.timeout(timeoutMs), init.signal]) : AbortSignal.timeout(timeoutMs)
         });
         const body = await readCapped(res, DEFAULT_MAX_RESPONSE_BYTES);
         return { kind: 'response', status: res.status, headers: res.headers, body };
@@ -79,13 +80,18 @@ export function createSender(opts: SenderOptions): Sender {
         if (isSafeFetchError(e)) return { kind: 'error', reason: e.reason, requestSent: e.requestSent };
         const name = (e as { name?: string }).name;
         let reason: SafeFetchReason;
-        if (name === 'TimeoutError' || name === 'AbortError') reason = 'timeout';
+        if (init.signal?.aborted) reason = 'aborted';
+        else if (name === 'TimeoutError' || name === 'AbortError') reason = 'timeout';
         else reason = reasonForErrorCode((e as { cause?: { code?: string } }).cause?.code ?? (e as { code?: string }).code);
         return { kind: 'error', reason, requestSent: !PRE_SEND.has(reason) };
       }
     }
     try {
-      const res = await safeFetch(url, { method: 'POST', headers, body: init.body }, { ...policy, timeoutMs, ...(opts.resolve ? { resolve: opts.resolve } : {}) });
+      const res = await safeFetch(
+        url,
+        { method: 'POST', headers, body: init.body, ...(init.signal ? { signal: init.signal } : {}) },
+        { ...policy, timeoutMs, ...(opts.resolve ? { resolve: opts.resolve } : {}) }
+      );
       const body = res.body ? await res.text() : '';
       return { kind: 'response', status: res.status, headers: res.headers, body };
     } catch (e) {

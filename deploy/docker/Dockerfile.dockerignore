@@ -1,0 +1,36 @@
+# Build context filter for deploy/docker/Dockerfile (BuildKit reads <Dockerfile>.dockerignore).
+# The image is built from package manifests, tsconfig files and packages/*, apps/* sources only.
+
+# Dependencies and build output: always rebuilt inside the image
+**/node_modules
+**/dist
+**/*.tsbuildinfo
+**/coverage
+
+# VCS, editors, OS noise
+.git
+.gitignore
+.github
+.vscode
+.idea
+**/.DS_Store
+
+# Not needed to build the server
+docs
+contracts
+examples
+deploy
+infra
+**/.terraform
+**/*.tfstate
+**/*.tfstate.*
+
+# Secrets and local settings
+**/.env
+**/.env.*
+**/*.pem
+**/*.key
+
+# Logs
+**/*.log
+**/npm-debug.log*

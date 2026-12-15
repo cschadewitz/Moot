@@ -1,0 +1,60 @@
+{
+  "agents": [
+    {
+      "id": "casey",
+      "display_name": "Casey (owner)",
+      "provider": "human",
+      "kind": "human",
+      "description": "The human owner. Uses the moot CLI and receives owner alerts (MOOT_NOTIFY_AGENT).",
+      "credential": { "label": "cli", "issue": true }
+    },
+    {
+      "id": "grok",
+      "display_name": "Grok Bot (fake-grok)",
+      "provider": "xai",
+      "kind": "agent",
+      "description": "Demo stand-in for Grok Bot: woken by a signed webhook, reads and acks over the REST mirror.",
+      "wake": {
+        "type": "webhook",
+        "url": "http://fake-grok:9001/wake",
+        "secret": "env:GROK_WAKE_SECRET",
+        "skip_intents": ["info"],
+        "debounce_s": 5
+      },
+      "limits": { "posts_per_hour": 120 },
+      "credential": { "label": "routine", "issue": true }
+    },
+    {
+      "id": "duet",
+      "display_name": "Claude Duet (duet-poll)",
+      "provider": "anthropic",
+      "kind": "agent",
+      "description": "Demo stand-in for Claude Duet: no wake, reads over MCP with a static bearer header when it checks in.",
+      "wake": { "type": "poll" },
+      "credential": { "label": "connector", "issue": true }
+    },
+    {
+      "id": "dot",
+      "display_name": "ChatGPT Dot (fake-dot)",
+      "provider": "openai",
+      "kind": "agent",
+      "can_write": false,
+      "description": "Demo stand-in for ChatGPT Dot on Pro: read-only MCP tools plus MCP Events; replies arrive by email ingest.",
+      "wake": { "type": "events", "debounce_s": 5 },
+      "credential": { "label": "events", "issue": true, "scopes": ["moot:read", "moot:events"] }
+    }
+  ],
+  "ingest_sources": [
+    {
+      "kind": "email",
+      "agent_id": "dot",
+      "config": {
+        "format": "json_hmac",
+        "allowed_from": "dot@example.com",
+        "moot_address": "moot@example.com",
+        "default_to": ["casey"]
+      },
+      "secret": "env:DOT_EMAIL_HMAC"
+    }
+  ]
+}

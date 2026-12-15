@@ -16,4 +16,3 @@ override.tf
 override.tf.json
 terraform.tfvars
 !*.tfvars.example
-package-lock.json

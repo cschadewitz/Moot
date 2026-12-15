@@ -72,8 +72,10 @@ locals {
   api_env = merge(
     local.common_env,
     {
-      MOOT_ROLE             = "api"
-      MOOT_TRUST_PROXY      = "true"
+      MOOT_ROLE        = "api"
+      MOOT_TRUST_PROXY = "true"
+      # Each proxy appends to X-Forwarded-For; the client is this many entries from the right.
+      MOOT_PROXY_HOPS       = var.front_door_enabled ? "2" : "1"
       MOOT_MIGRATE_ON_START = "true" # advisory-locked, safe with several replicas
     },
     local.github_sign_in_enabled ? {

@@ -42,6 +42,7 @@ import {
   lockSender,
   optBool,
   optClampedInt,
+  optClampedNumber,
   optInt,
   optString,
   utf8Bytes
@@ -616,7 +617,7 @@ export function createMessageService(deps: MessageServiceDeps): MessageService {
         requireScope(ctx, 'moot:read');
         const o = asInput(input);
         const since = optInt(o.since_seq, 'since_seq', 0);
-        const timeoutS = optClampedInt(o.timeout_s, 'timeout_s', 1, LIMITS.waitMaxSeconds) ?? LIMITS.waitDefaultSeconds;
+        const timeoutS = optClampedNumber(o.timeout_s, 'timeout_s', 1, LIMITS.waitMaxSeconds) ?? LIMITS.waitDefaultSeconds;
         const agentId = ctx.principal.agentId;
         const filter: ReadFilter = { unreadOnly: true, limit: LIMITS.readDefaultLimit };
         if (since !== undefined) filter.since = since;

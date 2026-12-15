@@ -248,11 +248,16 @@ describe('wait_for_messages', () => {
   it('times out with an empty result', async () => {
     const me = await freshAgent();
     const t0 = Date.now();
-    const r = await env.core.messages.waitForMessages(me, { since_seq: 7, timeout_s: 1 });
+    const r = await env.core.messages.waitForMessages(me, { since_seq: 7, timeout_s: 1.2 });
     const took = Date.now() - t0;
-    expect(took).toBeGreaterThanOrEqual(950);
+    expect(took).toBeGreaterThanOrEqual(1150);
     expect(took).toBeLessThan(2500);
     expect(r).toEqual({ messages: [], next_seq: 7, has_more: false });
+    // timeout_s is clamped to 1..20.
+    const t1 = Date.now();
+    await env.core.messages.waitForMessages(me, { timeout_s: 0 });
+    expect(Date.now() - t1).toBeGreaterThanOrEqual(950);
+    await expectMootError(env.core.messages.waitForMessages(me, { timeout_s: 'soon' as never }), 'invalid_request');
   });
 
   it('honours the abort signal', async () => {

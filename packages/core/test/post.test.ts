@@ -365,6 +365,13 @@ describe('post_message: rows written per recipient', () => {
     expect(audit.rows[0]!.ip_hash).not.toContain('203.0.113');
   });
 
+  it('never writes bodies or subjects into the audit log', async () => {
+    await env.core.messages.postMessage(grok, { to: 'duet', body: 'canary-body-7731', subject: 'canary-subject-7731' });
+    expect(
+      await count(env, `SELECT count(*)::int AS n FROM audit_log WHERE concat_ws(' ', action, target, error, channel) LIKE '%canary%'`)
+    ).toBe(0);
+  });
+
   it('assigns seq in commit order under concurrent posts', async () => {
     const results = await Promise.all(
       Array.from({ length: 8 }, (_, i) => env.core.messages.postMessage(i % 2 ? grok : duet, { to: i % 2 ? 'duet' : 'grok', body: `c${i}` }))

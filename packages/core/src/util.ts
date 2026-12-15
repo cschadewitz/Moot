@@ -47,6 +47,14 @@ export function optClampedInt(v: unknown, name: string, min: number, max: number
   return Math.min(max, Math.max(min, n));
 }
 
+/** Optional finite number (or numeric string) clamped into [min, max]. */
+export function optClampedNumber(v: unknown, name: string, min: number, max: number): number | undefined {
+  if (v === undefined || v === null) return undefined;
+  const n = typeof v === 'number' ? v : typeof v === 'string' && v.trim() !== '' ? Number(v.trim()) : Number.NaN;
+  if (!Number.isFinite(n)) throw invalid(`${name} must be a number`);
+  return Math.min(max, Math.max(min, n));
+}
+
 export function optBool(v: unknown, name: string): boolean | undefined {
   if (v === undefined || v === null) return undefined;
   if (typeof v === 'boolean') return v;

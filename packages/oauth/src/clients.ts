@@ -168,7 +168,7 @@ export class ClientResolver {
    * Look up a client. A CIMD client_id is fetched when unknown or (with refresh) when the cached document
    * is older than 1 h. Returns null for unknown clients and for CIMD documents that fail validation.
    */
-  async resolve(clientId: string, opts: { refresh: boolean }): Promise<ClientRow | null> {
+  async resolve(clientId: string, opts: { refresh: boolean; fetchKey?: string | null }): Promise<ClientRow | null> {
     if (!clientId || clientId.length > LIMITS.maxUriLength) return null;
     const row = await this.store.getClient(clientId);
     if (!isCimdClientId(clientId)) return row;
@@ -176,6 +176,14 @@ export class ClientResolver {
     const now = this.opts.clock();
     const fresh = row?.metadata_fetched_at && now.getTime() - new Date(row.metadata_fetched_at).getTime() < LIFETIME.cimdCacheSeconds * 1000;
     if (row && (fresh || !opts.refresh)) return row;
+    if (opts.fetchKey) {
+      const recent = await this.store.throttleEvents('cimd_fetch', opts.fetchKey, new Date(now.getTime() - 3600_000));
+      if (recent.length >= LIMITS.cimdFetchesPerHour) {
+        this.opts.logger.warn('cimd fetch rate limited', { client_id: clientId });
+        return null;
+      }
+      await this.store.addThrottleEvent('cimd_fetch', opts.fetchKey, now);
+    }
     const doc = await this.fetchDocument(clientId);
     if (!doc) return null;
     return this.store.upsertCimdClient({ id: clientId, clientName: doc.clientName, redirectUris: doc.redirectUris, now });
@@ -260,7 +268,8 @@ export async function authenticateClient(
   resolver: ClientResolver,
   form: URLSearchParams,
   authorization: string | undefined,
-  allowAnonymous: boolean
+  allowAnonymous: boolean,
+  fetchKey: string | null = null
 ): Promise<ClientAuthResult> {
   let basic: { id: string; secret: string } | null = null;
   if (authorization && /^Basic\s/i.test(authorization)) {
@@ -278,7 +287,7 @@ export async function authenticateClient(
     if (allowAnonymous) return { ok: 'anonymous' };
     return { ok: false, error: 'invalid_client', description: 'Client identification is required', basic: !!basic };
   }
-  const client = await resolver.resolve(clientId, { refresh: false });
+  const client = await resolver.resolve(clientId, { refresh: false, fetchKey });
   if (!client) return { ok: false, error: 'invalid_client', description: 'Unknown client', basic: !!basic };
 
   if (client.token_endpoint_auth_method === 'none') {

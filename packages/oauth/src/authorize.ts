@@ -45,14 +45,14 @@ export function normalizeResource(r: string): string {
  */
 export async function validateAuthorizeRequest(
   params: URLSearchParams,
-  deps: { resolver: ClientResolver; issuer: string; resource: string }
+  deps: { resolver: ClientResolver; issuer: string; resource: string; fetchKey: string | null }
 ): Promise<AuthzValidation> {
   const page = (message: string): AuthzValidation => ({ kind: 'page', status: 400, title: 'Authorization request rejected', message });
   if (params.getAll('client_id').length > 1) return page('The request repeats client_id.');
   if (params.getAll('redirect_uri').length > 1) return page('The request repeats redirect_uri.');
   const clientId = params.get('client_id');
   if (!clientId) return page('The request has no client_id.');
-  const client = await deps.resolver.resolve(clientId, { refresh: true });
+  const client = await deps.resolver.resolve(clientId, { refresh: true, fetchKey: deps.fetchKey });
   if (!client) return page('Unknown client. Register the client again (or check its client metadata document) and retry.');
 
   const givenRedirect = params.get('redirect_uri');

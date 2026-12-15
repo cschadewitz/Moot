@@ -29,6 +29,8 @@ export const LIMITS = {
   /** CIMD fetch. */
   cimdTimeoutMs: 5000,
   cimdMaxBytes: 64 * 1024,
+  /** CIMD document fetches per IP per hour (unauthenticated callers can trigger them). */
+  cimdFetchesPerHour: 30,
   /** GitHub sign-in calls. */
   githubTimeoutMs: 10000
 } as const;

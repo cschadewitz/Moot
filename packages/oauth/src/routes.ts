@@ -197,7 +197,8 @@ export function createRoutes(d: RouteDeps): Hono {
   // Authorize
   // -------------------------------------------------------------------------
 
-  const validate = (params: URLSearchParams) => validateAuthorizeRequest(params, { resolver, issuer, resource });
+  const validate = (params: URLSearchParams, c: Context) =>
+    validateAuthorizeRequest(params, { resolver, issuer, resource, fetchKey: throttleKey(clientIp(c, config)) });
 
   const sessionFrom = (c: Context, now: Date): string | null => sessions.verify(readCookie(c.req.header('cookie'), SESSION_COOKIE), now);
 
@@ -243,7 +244,7 @@ export function createRoutes(d: RouteDeps): Hono {
   app.get('/oauth/authorize', async (c) => {
     if (!signInConfigured()) return htmlResponse(unavailablePage(), 503, null);
     const now = clock();
-    const v = await validate(new URL(c.req.url).searchParams);
+    const v = await validate(new URL(c.req.url).searchParams, c);
     if (v.kind === 'page') return htmlResponse(errorPage(v.title, v.message), v.status, null);
     if (v.kind === 'redirect') return redirectResponse(v.location, 302);
     const session = sessionFrom(c, now);
@@ -260,7 +261,7 @@ export function createRoutes(d: RouteDeps): Hono {
       return htmlResponse(errorPage('Authorization request rejected', msg), f.reason === 'too_large' ? 413 : 400, null);
     }
     const form = f.form;
-    const v = await validate(form);
+    const v = await validate(form, c);
     if (v.kind === 'page') return htmlResponse(errorPage(v.title, v.message), v.status, null);
     if (v.kind === 'redirect') return redirectResponse(v.location, 302);
     const req = v.req;
@@ -498,7 +499,7 @@ export function createRoutes(d: RouteDeps): Hono {
       return tokenError('unsupported_grant_type', 'Supported grant types: authorization_code, refresh_token');
     }
 
-    const auth = await authenticateClient(resolver, form, c.req.header('authorization'), false);
+    const auth = await authenticateClient(resolver, form, c.req.header('authorization'), false, throttleKey(ip));
     if (auth.ok === 'anonymous') return tokenError('invalid_client', 'Client identification is required');
     if (auth.ok === false) return tokenError(auth.error, auth.description, { basic: auth.basic });
     const client = auth.client;
@@ -608,7 +609,7 @@ export function createRoutes(d: RouteDeps): Hono {
         : tokenError('invalid_request', 'Body must be application/x-www-form-urlencoded');
     }
     const form = f.form;
-    const auth = await authenticateClient(resolver, form, c.req.header('authorization'), true);
+    const auth = await authenticateClient(resolver, form, c.req.header('authorization'), true, throttleKey(ip));
     if (auth.ok === false) return tokenError(auth.error, auth.description, { basic: auth.basic });
     const token = form.get('token');
     if (!token) return tokenError('invalid_request', 'token is required');

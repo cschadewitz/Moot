@@ -117,6 +117,21 @@ describe('CIMD', () => {
     }
   });
 
+  it('limits CIMD fetches to 30 per IP per hour', async () => {
+    h.setFetch(() => new Response('nope', { status: 404 }));
+    const ip = '198.51.100.123';
+    const calls = h.fetchCalls.length;
+    for (let i = 0; i < 30; i++) {
+      expect((await getAuthorize(h, authzParams(`https://spam${i}.example.com/m.json`, pkce().challenge), undefined, ip)).status).toBe(400);
+    }
+    expect(h.fetchCalls.length).toBe(calls + 30);
+    expect((await getAuthorize(h, authzParams('https://spam-last.example.com/m.json', pkce().challenge), undefined, ip)).status).toBe(400);
+    expect(h.fetchCalls.length).toBe(calls + 30);
+    // Another IP still gets through.
+    await getAuthorize(h, authzParams('https://spam-other.example.com/m.json', pkce().challenge), undefined, '198.51.100.124');
+    expect(h.fetchCalls.length).toBe(calls + 31);
+  });
+
   it('classifies addresses', () => {
     for (const a of ['127.0.0.1', '10.0.0.1', '172.16.5.5', '192.168.1.1', '169.254.169.254', '100.64.0.1', '0.0.0.0', '224.0.0.1', '::1', '::', 'fe80::1', 'fd00::1', '::ffff:10.0.0.1', '::ffff:127.0.0.1', '64:ff9b::a00:1', '198.51.100.1']) {
       expect(isPublicAddress(a), a).toBe(false);

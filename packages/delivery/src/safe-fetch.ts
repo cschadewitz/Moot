@@ -60,6 +60,8 @@ export interface SafeFetchOptions {
   maxResponseBytes?: number;
   /** DNS resolver (test hook). Default: node:dns lookup with all addresses. */
   resolve?: (hostname: string) => Promise<ResolvedAddress[]>;
+  /** Extra trusted CA certificates (PEM) for https, replacing the default bundle (tests, private PKI). */
+  ca?: string | Buffer | Array<string | Buffer>;
 }
 
 export interface SafeFetchInit {
@@ -286,6 +288,7 @@ export async function safeFetch(input: string | URL, init: SafeFetchInit = {}, o
     lookup: pinnedLookup(addr)
   };
   if (isHttps && isIP(host) === 0) reqOpts.servername = host;
+  if (isHttps && opts.ca !== undefined) reqOpts.ca = opts.ca;
 
   return new Promise<Response>((resolve, reject) => {
     let settled = false;

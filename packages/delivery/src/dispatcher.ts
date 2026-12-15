@@ -419,7 +419,8 @@ export function createWakeDispatcher(deps: DispatcherDeps): WakeDispatcher {
 
     if (type === 'webhook') {
       if (!agent.wake.url) return markDead(agent, agent.id, rows, 'missing_wake_url', null, now, stats, 0);
-      if (!secret || !isValidWebhookSecret(secret)) return markDead(agent, agent.id, rows, 'missing_secret', null, now, stats, 0);
+      if (!secret) return markDead(agent, agent.id, rows, 'missing_secret', null, now, stats, 0);
+      if (!isValidWebhookSecret(secret)) return markDead(agent, agent.id, rows, 'invalid_secret', null, now, stats, 0);
       const b = webhookBody(agent.id, rows, now);
       url = agent.wake.url;
       body = b.body;

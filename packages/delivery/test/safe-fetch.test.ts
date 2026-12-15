@@ -1,3 +1,9 @@
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { createServer as createHttpsServer } from 'node:https';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { checkCallbackUrl, isBlockedAddress, safeFetch, SafeFetchError } from '../src/index.js';
 import { classify, parseRetryAfter } from '../src/retry.js';
@@ -201,5 +207,45 @@ describe('retry classification', () => {
     expect(parseRetryAfter('9999999', now)).toBe(24 * 3600 * 1000);
     expect(parseRetryAfter('soon', now)).toBeUndefined();
     expect(classify(resp(429, { 'retry-after': '45' }), now)).toMatchObject({ kind: 'transient', retryAfterMs: 45_000 });
+  });
+});
+
+function hasOpenssl(): boolean {
+  try {
+    execFileSync('openssl', ['version'], { stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+describe.skipIf(!hasOpenssl())('safeFetch over TLS with a pinned address', () => {
+  it('sends the original hostname as SNI and Host, and verifies the certificate against it', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'moot-tls-'));
+    try {
+      execFileSync(
+        'openssl',
+        ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', join(dir, 'key.pem'), '-out', join(dir, 'cert.pem'), '-days', '1', '-subj', '/CN=moot-callback.test', '-addext', 'subjectAltName=DNS:moot-callback.test'],
+        { stdio: 'ignore' }
+      );
+      const cert = readFileSync(join(dir, 'cert.pem'));
+      const server = createHttpsServer({ key: readFileSync(join(dir, 'key.pem')), cert }, (req, res) => {
+        res.end(JSON.stringify({ host: req.headers.host, sni: (req.socket as import('node:tls').TLSSocket).servername }));
+      });
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+      const port = (server.address() as AddressInfo).port;
+      const resolve = async () => [{ address: '127.0.0.1', family: 4 as const }];
+      try {
+        const res = await safeFetch(`https://moot-callback.test:${port}/hook`, { method: 'POST', body: '{}' }, { allowPrivate: true, resolve, ca: cert });
+        expect(await res.json()).toEqual({ host: `moot-callback.test:${port}`, sni: 'moot-callback.test' });
+        await expect(safeFetch(`https://other-name.test:${port}/hook`, {}, { allowPrivate: true, resolve, ca: cert })).rejects.toMatchObject({ reason: 'tls_error', requestSent: false });
+        await expect(safeFetch(`https://moot-callback.test:${port}/hook`, {}, { allowPrivate: true, resolve })).rejects.toMatchObject({ reason: 'tls_error' });
+      } finally {
+        server.closeAllConnections();
+        await new Promise<void>((r) => server.close(() => r()));
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

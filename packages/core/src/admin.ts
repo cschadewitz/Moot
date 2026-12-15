@@ -237,11 +237,15 @@ export function createCoreAdmin(
       cols.wake_secret_ref = w.secret_ref;
       return cols;
     }
-    // Neither given: keep the current secret when the type is unchanged and nothing was cleared.
-    if (w.secret === undefined && w.secret_ref === undefined && same && (current.wake_secret_ciphertext || current.wake_secret_ref)) {
-      cols.wake_secret_ciphertext = current.wake_secret_ciphertext;
-      cols.wake_secret_ref = current.wake_secret_ref;
-      return cols;
+    // Neither given: keep the current secret when the type is unchanged (null clears that form).
+    if (same) {
+      const keepCipher = w.secret === undefined ? current.wake_secret_ciphertext : null;
+      const keepRef = w.secret_ref === undefined ? current.wake_secret_ref : null;
+      if (keepCipher || keepRef) {
+        cols.wake_secret_ciphertext = keepCipher;
+        cols.wake_secret_ref = keepRef;
+        return cols;
+      }
     }
     if (t === 'webhook') {
       const generated = generateWebhookSecret();

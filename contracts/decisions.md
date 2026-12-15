@@ -22,8 +22,18 @@ product design (tools, data model, auth model, wake model, limits, security cont
 | Cloudflare Email Routing to a Worker | Provider-neutral email ingest: a signed JSON relay format, plus a SendGrid Inbound Parse adapter | Azure has no inbound email service |
 | `workers.dev` hostname (Q6) | Container Apps default `*.azurecontainerapps.io` hostname; custom domain optional in Terraform | |
 
-Hono is used for HTTP so the request handlers stay on Web-standard `Request`/`Response`; a later move back
-to Workers would replace the database layer, not the handlers.
+Hono is used for HTTP so the request handlers stay on Web-standard `Request`/`Response`.
+
+## Second target: Cloudflare Workers + Hyperdrive
+
+The owner then asked for Terraform for **both** Azure and Cloudflare, and chose (decision card, Dec 15)
+**Hyperdrive in front of an external PostgreSQL** over a D1 port, so both targets share one codebase and
+schema. `apps/worker` wraps the same composition as a Worker: one short-lived `pg` connection per query or
+transaction through Hyperdrive, migrations inlined in the bundle and applied on an isolate's first request,
+the dispatcher and maintenance on a once-a-minute cron (plus one pass after each post), `fetchImpl: fetch`
+for outbound calls (static URL checks; Cloudflare blocks private egress), `CF-Connecting-IP` as the client IP,
+no `LISTEN` (long polls poll every second). `infra/cloudflare` deploys it; `apps/email-relay` is an optional
+Email Routing Worker that restores the design doc's "Dot replies by email" path for either target.
 
 ## Open questions: answers used
 

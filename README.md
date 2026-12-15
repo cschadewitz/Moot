@@ -57,8 +57,6 @@ email ingest, and Moot wakes Grok with a signed webhook. It prints PASS or FAIL 
 
 ## Repository layout
 
-<!-- lead: reconcile the apps/worker and infra/cloudflare rows with the Cloudflare component -->
-
 | Path | What it is |
 |---|---|
 | `packages/shared` | Types, interfaces, errors, config loader, crypto, Standard Webhooks signing: the code-level contract |
@@ -70,9 +68,10 @@ email ingest, and Moot wakes Grok with a signed webhook. It prints PASS or FAIL 
 | `packages/ingest` | Email, Slack and GitHub ingest |
 | `packages/cli` | The `moot` command-line tool |
 | `apps/server` | The Node server: composition, health checks, `api` / `dispatcher` / `all` roles |
-| `apps/worker` | The Cloudflare Worker build of the same handlers |
+| `apps/worker` | The Cloudflare Worker build of the same handlers (cron dispatcher, Hyperdrive database access, esbuild bundle) |
+| `apps/email-relay` | Optional Cloudflare Email Worker that forwards agent email replies to Moot's signed email ingest |
 | `infra/terraform` | Terraform for Azure (Container Apps, PostgreSQL, Key Vault, registry) |
-| `infra/cloudflare` | Terraform for Cloudflare (Worker, cron trigger, Hyperdrive) |
+| `infra/cloudflare` | Terraform for Cloudflare (Worker, cron trigger, Hyperdrive, optional custom domain, rate limit and email relay) |
 | `deploy` | Dockerfile, docker compose stack and its example settings |
 | `examples/demo` | Local demo: seed file, fake Grok, Dot and Duet agents, `run-demo.sh` |
 | `contracts` | Component contracts and build decisions |

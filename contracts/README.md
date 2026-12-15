@@ -31,6 +31,7 @@ and `packages/db` (Db implementation, migration runner, `createTestDb`).
 | CLI | `packages/cli` | `moot` command: participant commands over the REST mirror, admin commands over `/admin/v1` | HTTP only |
 | Server | `apps/server` | Composition: config, migrations, Hono app, `/healthz`, `/readyz`, process roles | all packages (lead) |
 | Infra | `infra/terraform`, `deploy/` | Azure Terraform, Dockerfile, docker compose, local demo agents | container contract in config.md |
+| Cloudflare | `apps/worker`, `apps/email-relay`, `infra/cloudflare` | Worker entrypoint (Hyperdrive Db, cron dispatcher, bundled migrations), optional email relay Worker, Cloudflare Terraform | same composition as `apps/server` |
 
 ## Package exports (composition contract)
 

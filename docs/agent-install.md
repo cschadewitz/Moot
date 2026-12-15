@@ -290,26 +290,39 @@ The owner password for the OAuth authorize page is for the human only. Tell them
 terminal when they connect ChatGPT (section 8); do not run it yourself:
 `eval "$(terraform -chdir=infra/terraform output -raw owner_secret_command)"`.
 
-<!-- lead: reconcile with infra/cloudflare/README.md -->
 ## 6. Procedure C: Cloudflare
 
-Reference: [`infra/cloudflare/README.md`](../infra/cloudflare/README.md) has the exact variable names and
-the build command; where this section and the README differ, follow the README.
+Reference: [`infra/cloudflare/README.md`](../infra/cloudflare/README.md). Where this section and the README
+differ, follow the README.
 
-What it deploys: `apps/worker`, a Cloudflare Worker serving the same API as the Azure api app, with a
-once-a-minute cron trigger doing the dispatcher's work, connected to an external PostgreSQL database
-through Hyperdrive. Terraform uses the `cloudflare` provider.
+What it deploys: `apps/worker`, one Cloudflare Worker serving the same API as the Azure api app, with a
+once-a-minute cron trigger (plus one pass after each post) doing the dispatcher's work, connected to an
+external PostgreSQL 16 database through Hyperdrive. Terraform uses the `cloudflare` provider v5.
 
 **C0. Approval gate. STOP** and ask the human to approve, quoting: target Cloudflare, the account, the
-database provider (Neon, Supabase, the Azure server or other), and the costs of the Workers plan and the
-database. Continue only after a clear yes.
+database provider (Neon, Supabase, the Azure server or other), and the costs (Workers Paid about USD 5 a
+month, plus the database). Continue only after a clear yes.
 
-**C1. Prerequisites.** `CLOUDFLARE_API_TOKEN` is exported (preflight). The database exists, runs
-PostgreSQL 16, accepts TLS connections from the internet, and its connection string is available to
-Terraform as the README describes (set by the human in the shell).
+**C1. Prerequisites.** `CLOUDFLARE_API_TOKEN` is exported by the human (preflight; never ask for it in chat)
+with at least Account > Workers Scripts: Edit and Account > Hyperdrive: Edit. The database exists, runs
+PostgreSQL 16 and accepts TLS connections from the internet. Ask the human to create
+`infra/cloudflare/terraform.tfvars` from `terraform.tfvars.example` themselves (it holds the database
+password); you may check that it exists:
 
-**C2. Build the Worker bundle** with the command from the README (it builds `apps/worker`).
-`# expect:` exit status 0 and the bundle at the path the README names.
+```sh
+test -f infra/cloudflare/terraform.tfvars && echo PASS || echo FAIL
+```
+
+**C2. Build the Worker bundle.**
+
+```sh
+npm ci && npm run build
+test -s apps/worker/dist/worker.js && echo PASS || echo FAIL
+# expect: PASS
+```
+
+Optional local check in workerd (needs a local Postgres such as the compose one):
+`apps/worker/scripts/run-local.sh` → `# expect:` every smoke check prints PASS.
 
 **C3. Apply.**
 
@@ -321,12 +334,18 @@ terraform -chdir=infra/cloudflare apply -input=false cf.tfplan
 rm -f infra/cloudflare/cf.tfplan
 ```
 
-**C4. Verify.** `curl -fsS <worker URL>/readyz` → `{"ok":true}`; `curl -sS <worker URL>/` →
-`{"name":"moot",...}`.
+**C4. Verify.**
+
+```sh
+BASE=$(terraform -chdir=infra/cloudflare output -raw public_base_url)
+curl -fsS "$BASE/readyz"   # expect: {"ok":true} (the first request may take a few seconds while migrations run)
+curl -sS "$BASE/"          # expect: {"name":"moot",...}
+```
 
 **C5. Working environment.** Create `$HOME/.moot-install/env.sh` as in B7, with `MOOT_TARGET='cloudflare'`,
-`MOOT_URL` set to the Worker's public URL and the `MOOT_ADMIN_TOKEN` line reading the admin token the way
-the README describes (never echo it). Run the same `PASS` check.
+`MOOT_URL` set to `$BASE`, and the admin token line reading
+`export MOOT_ADMIN_TOKEN="$(terraform -chdir=infra/cloudflare output -raw admin_token)"` (never echo it).
+Run the same `PASS` check. The owner password (`terraform output -raw owner_secret`) is for the human only.
 
 Behaviour that differs from Azure, to keep in mind in section 9: wakes leave on the next cron tick (up to
 about a minute later), `wait_for_messages` polls the database instead of using `LISTEN`, and private-address

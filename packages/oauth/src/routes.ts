@@ -12,6 +12,7 @@ import {
   type AuditLog,
   type Logger,
   type MootConfig,
+  type Queryable,
   type Scope
 } from '@moot/shared';
 import { buildRedirect, grantScopes, normalizeResource, paramsToQuery, validateAuthorizeRequest, type AuthzRequest } from './authorize.js';
@@ -29,6 +30,7 @@ import {
   LIFETIME,
   LIMITS,
   OFFLINE_ACCESS,
+  parseScopeParam,
   randomId,
   readBodyLimited,
   type Clock
@@ -449,27 +451,29 @@ export function createRoutes(d: RouteDeps): Hono {
   // Token endpoint
   // -------------------------------------------------------------------------
 
-  const issueTokens = async (p: {
-    client: ClientRow;
-    agentId: string;
-    familyId: string;
-    accessScopes: Scope[];
-    refreshScopes: Scope[];
-    resource: string | null;
-    now: Date;
-    rotateHash?: string;
-  }): Promise<{ access: string; refresh: string } | 'reuse'> => {
+  /** Result of one token request's transaction. Side effects outside the database (audit, logs) happen after it. */
+  type TokenOutcome =
+    | { kind: 'ok'; access: string; refresh: string; scopes: Scope[]; agentId: string }
+    | { kind: 'error'; error: string; description: string; auditError?: string; agentId?: string }
+    | { kind: 'replay'; agentId: string; revoked: number };
+
+  const fail = (error: string, description: string, auditAs?: { error: string; agentId: string }): TokenOutcome => ({
+    kind: 'error',
+    error,
+    description,
+    ...(auditAs ? { auditError: auditAs.error, agentId: auditAs.agentId } : {})
+  });
+
+  /** Write an access and a refresh token. Only inside a transaction that holds the family row lock. */
+  const writeTokens = async (
+    tx: Queryable,
+    p: { client: ClientRow; agentId: string; familyId: string; accessScopes: Scope[]; refreshScopes: Scope[]; resource: string | null; now: Date }
+  ): Promise<{ access: string; refresh: string }> => {
     const access = generateToken(TOKEN_PREFIX.access);
     const refresh = generateToken(TOKEN_PREFIX.refresh);
-    const ok = await store.raw.transaction(async (tx) => {
-      if (p.rotateHash && !(await store.rotateRefresh(tx, p.rotateHash, p.now))) return false;
-      const base = { clientId: p.client.id, agentId: p.agentId, familyId: p.familyId, resource: p.resource, now: p.now };
-      await store.insertToken(tx, { ...base, tokenHash: hashToken(access), kind: 'access', scopes: p.accessScopes, expiresAt: addSeconds(p.now, LIFETIME.accessTokenSeconds) });
-      await store.insertToken(tx, { ...base, tokenHash: hashToken(refresh), kind: 'refresh', scopes: p.refreshScopes, expiresAt: addSeconds(p.now, LIFETIME.refreshTokenSeconds) });
-      return true;
-    });
-    if (!ok) return 'reuse';
-    await store.touchClient(p.client.id, p.now);
+    const base = { clientId: p.client.id, agentId: p.agentId, familyId: p.familyId, resource: p.resource, now: p.now };
+    await store.insertToken(tx, { ...base, tokenHash: hashToken(access), kind: 'access', scopes: p.accessScopes, expiresAt: addSeconds(p.now, LIFETIME.accessTokenSeconds) });
+    await store.insertToken(tx, { ...base, tokenHash: hashToken(refresh), kind: 'refresh', scopes: p.refreshScopes, expiresAt: addSeconds(p.now, LIFETIME.refreshTokenSeconds) });
     return { access, refresh };
   };
 
@@ -515,84 +519,120 @@ export function createRoutes(d: RouteDeps): Hono {
       const verifier = form.get('code_verifier');
       if (!code) return tokenError('invalid_request', 'code is required');
       if (!verifier) return tokenError('invalid_request', 'code_verifier is required');
+      if (!code.startsWith(TOKEN_PREFIX.code)) return tokenError('invalid_grant', 'Invalid authorization code');
       const codeHash = hashToken(code);
-      const row = code.startsWith(TOKEN_PREFIX.code) ? await store.getCode(codeHash) : null;
-      if (!row || row.client_id !== client.id) return tokenError('invalid_grant', 'Invalid authorization code');
-      if (!(await store.consumeCode(codeHash, now))) {
-        const revoked = await store.revokeFamily(row.family_id, now);
-        logger.warn('authorization code replayed', { client_id: client.id, tokens_revoked: revoked });
-        await audit({ agentId: row.agent_id, action: 'oauth.token', target: client.id, ok: false, error: 'code_reuse', ip });
+      const givenRedirect = form.get('redirect_uri');
+
+      // One transaction: the code row is locked, so two redemptions of the same code are serialized, and the code
+      // is marked used in the same commit that writes the tokens.
+      const outcome = await store.raw.transaction(async (tx): Promise<TokenOutcome> => {
+        const bound = await store.lockClientBinding(tx, client.id);
+        const row = await store.getCodeForUpdate(tx, codeHash);
+        if (bound === undefined || !row || row.client_id !== client.id) return fail('invalid_grant', 'Invalid authorization code');
+        // Proof of possession comes first: a request without the right redirect_uri and code_verifier changes
+        // nothing, so it can neither use up an unused code nor revoke the grant of a used one.
+        if (row.redirect_uri_explicit ? givenRedirect !== row.redirect_uri : givenRedirect !== null && givenRedirect !== row.redirect_uri) {
+          return fail('invalid_grant', 'redirect_uri does not match the authorization request');
+        }
+        if (!VERIFIER_RE.test(verifier) || !safeEqual(pkceS256(verifier), row.code_challenge)) {
+          return fail('invalid_grant', 'PKCE verification failed', { error: 'pkce_mismatch', agentId: row.agent_id });
+        }
+        if (row.used_at) {
+          // Replay of a used code: revoke everything issued from it (RFC 6749 section 4.1.2).
+          const revoked = await store.revokeFamily(row.family_id, now, tx);
+          return { kind: 'replay', agentId: row.agent_id, revoked };
+        }
+        if (new Date(row.expires_at).getTime() <= now.getTime()) return fail('invalid_grant', 'Authorization code expired');
+        const family = await store.lockFamily(tx, row.family_id);
+        if (!family || family.revoked_at) return fail('invalid_grant', 'The authorization was revoked');
+        if (bound !== row.agent_id) return fail('invalid_grant', 'The client binding changed');
+        const agent = await agents.get(row.agent_id);
+        if (!agent || agent.status !== 'active') return fail('invalid_grant', 'The agent is not available');
+        const accessScopes = intersectScopes(row.scopes, agentAllowedScopes(agent));
+        if (accessScopes.length === 0) return fail('invalid_scope', 'No granted scope is available to this agent');
+        await store.markCodeUsed(tx, codeHash, now);
+        const t = await writeTokens(tx, {
+          client,
+          agentId: agent.id,
+          familyId: row.family_id,
+          accessScopes,
+          refreshScopes: row.scopes,
+          resource: row.resource ?? (resourceParam !== null ? resource : null),
+          now
+        });
+        return { kind: 'ok', ...t, scopes: accessScopes, agentId: agent.id };
+      });
+
+      if (outcome.kind === 'replay') {
+        logger.warn('authorization code replayed', { client_id: client.id, tokens_revoked: outcome.revoked });
+        await audit({ agentId: outcome.agentId, action: 'oauth.token', target: client.id, ok: false, error: 'code_reuse', ip });
         return tokenError('invalid_grant', 'Authorization code was already used');
       }
-      if (new Date(row.expires_at).getTime() <= now.getTime()) return tokenError('invalid_grant', 'Authorization code expired');
-      const givenRedirect = form.get('redirect_uri');
-      if (row.redirect_uri_explicit ? givenRedirect !== row.redirect_uri : givenRedirect !== null && givenRedirect !== row.redirect_uri) {
-        return tokenError('invalid_grant', 'redirect_uri does not match the authorization request');
+      if (outcome.kind === 'error') {
+        if (outcome.auditError) await audit({ agentId: outcome.agentId ?? null, action: 'oauth.token', target: client.id, ok: false, error: outcome.auditError, ip });
+        return tokenError(outcome.error, outcome.description);
       }
-      if (!VERIFIER_RE.test(verifier) || !safeEqual(pkceS256(verifier), row.code_challenge)) {
-        await audit({ agentId: row.agent_id, action: 'oauth.token', target: client.id, ok: false, error: 'pkce_mismatch', ip });
-        return tokenError('invalid_grant', 'PKCE verification failed');
-      }
-      if (client.agent_id !== row.agent_id) return tokenError('invalid_grant', 'The client binding changed');
-      const agent = await agents.get(row.agent_id);
-      if (!agent || agent.status !== 'active') return tokenError('invalid_grant', 'The agent is not available');
-      const accessScopes = intersectScopes(row.scopes, agentAllowedScopes(agent));
-      if (accessScopes.length === 0) return tokenError('invalid_scope', 'No granted scope is available to this agent');
-      const issued = await issueTokens({
-        client,
-        agentId: agent.id,
-        familyId: row.family_id,
-        accessScopes,
-        refreshScopes: row.scopes,
-        resource: row.resource ?? (resourceParam !== null ? resource : null),
-        now
-      });
-      if (issued === 'reuse') return tokenError('invalid_grant', 'Invalid authorization code');
-      await audit({ agentId: agent.id, action: 'oauth.token', target: client.id, ok: true, ip });
-      return tokenSuccess(issued, accessScopes);
+      await store.touchClient(client.id, now);
+      await audit({ agentId: outcome.agentId, action: 'oauth.token', target: client.id, ok: true, ip });
+      return tokenSuccess(outcome, outcome.scopes);
     }
 
     // refresh_token
     const refresh = form.get('refresh_token');
     if (!refresh) return tokenError('invalid_request', 'refresh_token is required');
+    if (!refresh.startsWith(TOKEN_PREFIX.refresh)) return tokenError('invalid_grant', 'Invalid refresh token');
     const refreshHash = hashToken(refresh);
-    const row = refresh.startsWith(TOKEN_PREFIX.refresh) ? await store.getToken(refreshHash) : null;
-    if (!row || row.kind !== 'refresh' || row.client_id !== client.id) return tokenError('invalid_grant', 'Invalid refresh token');
-    const reuse = async (): Promise<Response> => {
-      const revoked = await store.revokeFamily(row.family_id, now);
-      logger.warn('refresh token reuse; family revoked', { client_id: client.id, tokens_revoked: revoked });
-      await audit({ agentId: row.agent_id, action: 'oauth.refresh_reuse', target: client.id, ok: false, error: 'refresh_reuse', ip });
-      return tokenError('invalid_grant', 'Refresh token is no longer valid');
-    };
-    if (row.rotated_at || row.revoked_at) return reuse();
-    if (new Date(row.expires_at).getTime() <= now.getTime()) return tokenError('invalid_grant', 'Refresh token expired');
-    if (client.agent_id !== row.agent_id) return tokenError('invalid_grant', 'The client binding changed');
-    const agent = await agents.get(row.agent_id);
-    if (!agent || agent.status !== 'active') return tokenError('invalid_grant', 'The agent is not available');
+    const peek = await store.getToken(refreshHash);
+    if (!peek || peek.kind !== 'refresh' || peek.client_id !== client.id) return tokenError('invalid_grant', 'Invalid refresh token');
+    const scopeReq = parseScopeParam(form.get('scope'));
+    if (scopeReq.kind === 'invalid') return tokenError('invalid_scope', `Unknown scope: ${scopeReq.unknown.join(' ')}`);
 
-    let wanted: Scope[] = row.scopes;
-    const scopeParam = form.get('scope');
-    if (scopeParam !== null) {
-      const parts = scopeParam.split(' ').filter((s) => s.length > 0 && s !== OFFLINE_ACCESS);
-      if (parts.some((s) => !(row.scopes as string[]).includes(s))) return tokenError('invalid_scope', 'scope may narrow the grant, never widen it');
-      wanted = row.scopes.filter((s) => parts.includes(s));
-      if (wanted.length === 0) return tokenError('invalid_scope', 'scope must name at least one granted scope');
-    }
-    const accessScopes = intersectScopes(wanted, agentAllowedScopes(agent));
-    if (accessScopes.length === 0) return tokenError('invalid_scope', 'No requested scope is available to this agent');
-    const issued = await issueTokens({
-      client,
-      agentId: agent.id,
-      familyId: row.family_id,
-      accessScopes,
-      refreshScopes: row.scopes,
-      resource: row.resource,
-      now,
-      rotateHash: refreshHash
+    // One transaction holding the family row: rotation, reuse detection and revocation of this grant are serialized.
+    const outcome = await store.raw.transaction(async (tx): Promise<TokenOutcome> => {
+      const bound = await store.lockClientBinding(tx, client.id);
+      if (bound === undefined) return fail('invalid_grant', 'Invalid refresh token');
+      const family = await store.lockFamily(tx, peek.family_id);
+      const row = await store.getToken(refreshHash, tx); // read again under the lock
+      if (!family || !row) return fail('invalid_grant', 'Invalid refresh token');
+      if (family.revoked_at || row.rotated_at || row.revoked_at) {
+        // A retired refresh token was presented again: treat it as stolen and revoke the whole grant.
+        const revoked = await store.revokeFamily(row.family_id, now, tx);
+        return { kind: 'replay', agentId: row.agent_id, revoked };
+      }
+      if (new Date(row.expires_at).getTime() <= now.getTime()) return fail('invalid_grant', 'Refresh token expired');
+      if (bound !== row.agent_id) return fail('invalid_grant', 'The client binding changed');
+      const agent = await agents.get(row.agent_id);
+      if (!agent || agent.status !== 'active') return fail('invalid_grant', 'The agent is not available');
+
+      let wanted: Scope[] = row.scopes;
+      if (scopeReq.kind === 'ok' && scopeReq.scopes.length > 0) {
+        if (scopeReq.scopes.some((s) => !row.scopes.includes(s))) return fail('invalid_scope', 'scope may narrow the grant, never widen it');
+        wanted = intersectScopes(row.scopes, scopeReq.scopes);
+      }
+      const accessScopes = intersectScopes(wanted, agentAllowedScopes(agent));
+      if (accessScopes.length === 0) return fail('invalid_scope', 'No requested scope is available to this agent');
+      if (!(await store.rotateRefresh(tx, refreshHash, now))) return fail('invalid_grant', 'Invalid refresh token');
+      const t = await writeTokens(tx, {
+        client,
+        agentId: agent.id,
+        familyId: row.family_id,
+        accessScopes,
+        refreshScopes: row.scopes,
+        resource: row.resource,
+        now
+      });
+      return { kind: 'ok', ...t, scopes: accessScopes, agentId: agent.id };
     });
-    if (issued === 'reuse') return reuse();
-    await audit({ agentId: agent.id, action: 'oauth.refresh', target: client.id, ok: true, ip });
-    return tokenSuccess(issued, accessScopes);
+
+    if (outcome.kind === 'replay') {
+      logger.warn('refresh token reuse; family revoked', { client_id: client.id, tokens_revoked: outcome.revoked });
+      await audit({ agentId: outcome.agentId, action: 'oauth.refresh_reuse', target: client.id, ok: false, error: 'refresh_reuse', ip });
+      return tokenError('invalid_grant', 'Refresh token is no longer valid');
+    }
+    if (outcome.kind === 'error') return tokenError(outcome.error, outcome.description);
+    await store.touchClient(client.id, now);
+    await audit({ agentId: outcome.agentId, action: 'oauth.refresh', target: client.id, ok: true, ip });
+    return tokenSuccess(outcome, outcome.scopes);
   });
 
   // -------------------------------------------------------------------------

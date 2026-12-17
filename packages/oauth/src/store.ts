@@ -52,6 +52,13 @@ export interface TokenRow {
   last_used_at: Date | null;
 }
 
+export interface FamilyRow {
+  family_id: string;
+  client_id: string;
+  agent_id: string;
+  revoked_at: Date | null;
+}
+
 const CLIENT_COLS = `id, registration, client_name, redirect_uris, token_endpoint_auth_method, client_secret_hash,
   grant_types, response_types, scope, application_type, agent_id, metadata_fetched_at, last_authorized_at,
   last_used_at, created_at`;
@@ -148,6 +155,7 @@ export class OAuthStore {
       const changed = cur.rows[0].agent_id !== agentId;
       if (changed) {
         await tx.query(`UPDATE oauth_clients SET agent_id = $2, updated_at = $3 WHERE id = $1`, [clientId, agentId, now]);
+        await tx.query(`UPDATE oauth_token_families SET revoked_at = $2 WHERE client_id = $1 AND revoked_at IS NULL`, [clientId, now]);
         await tx.query(`UPDATE oauth_tokens SET revoked_at = $2 WHERE client_id = $1 AND revoked_at IS NULL`, [clientId, now]);
         await tx.query(`DELETE FROM oauth_codes WHERE client_id = $1`, [clientId]);
       }
@@ -173,6 +181,7 @@ export class OAuthStore {
   // Codes
   // -------------------------------------------------------------------------
 
+  /** A new grant: its token family and its authorization code, written together. */
   async insertCode(c: {
     codeHash: string;
     clientId: string;
@@ -186,16 +195,22 @@ export class OAuthStore {
     now: Date;
     expiresAt: Date;
   }): Promise<void> {
-    await this.db.query(
-      `INSERT INTO oauth_codes (code_hash, client_id, agent_id, family_id, redirect_uri, redirect_uri_explicit, scopes,
-         code_challenge, resource, created_at, expires_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
-      [c.codeHash, c.clientId, c.agentId, c.familyId, c.redirectUri, c.redirectUriExplicit, c.scopes, c.codeChallenge, c.resource, c.now, c.expiresAt]
-    );
+    await this.db.transaction(async (tx) => {
+      await tx.query(
+        `INSERT INTO oauth_token_families (family_id, client_id, agent_id, created_at) VALUES ($1, $2, $3, $4)`,
+        [c.familyId, c.clientId, c.agentId, c.now]
+      );
+      await tx.query(
+        `INSERT INTO oauth_codes (code_hash, client_id, agent_id, family_id, redirect_uri, redirect_uri_explicit, scopes,
+           code_challenge, resource, created_at, expires_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+        [c.codeHash, c.clientId, c.agentId, c.familyId, c.redirectUri, c.redirectUriExplicit, c.scopes, c.codeChallenge, c.resource, c.now, c.expiresAt]
+      );
+    });
   }
 
-  async getCode(codeHash: string): Promise<CodeRow | null> {
-    const r = await this.db.query<CodeRow>(
+  async getCode(codeHash: string, q: Queryable = this.db): Promise<CodeRow | null> {
+    const r = await q.query<CodeRow>(
       `SELECT code_hash, client_id, agent_id, family_id, redirect_uri, redirect_uri_explicit, scopes, code_challenge, resource, expires_at, used_at
        FROM oauth_codes WHERE code_hash = $1`,
       [codeHash]
@@ -203,10 +218,54 @@ export class OAuthStore {
     return r.rows[0] ?? null;
   }
 
-  /** Atomically mark a code used. False when it was already used (replay). */
-  async consumeCode(codeHash: string, now: Date): Promise<boolean> {
-    const r = await this.db.query(`UPDATE oauth_codes SET used_at = $2 WHERE code_hash = $1 AND used_at IS NULL`, [codeHash, now]);
-    return r.rowCount > 0;
+  /** The code row, locked until the transaction ends, so two redemptions of one code are serialized. */
+  async getCodeForUpdate(tx: Queryable, codeHash: string): Promise<CodeRow | null> {
+    const r = await tx.query<CodeRow>(
+      `SELECT code_hash, client_id, agent_id, family_id, redirect_uri, redirect_uri_explicit, scopes, code_challenge, resource, expires_at, used_at
+       FROM oauth_codes WHERE code_hash = $1 FOR UPDATE`,
+      [codeHash]
+    );
+    return r.rows[0] ?? null;
+  }
+
+  async markCodeUsed(tx: Queryable, codeHash: string, now: Date): Promise<void> {
+    await tx.query(`UPDATE oauth_codes SET used_at = $2 WHERE code_hash = $1 AND used_at IS NULL`, [codeHash, now]);
+  }
+
+  // -------------------------------------------------------------------------
+  // Token families (one per grant; see migration 0201)
+  //
+  // Lock order, everywhere: client row, then code row, then family row, then token rows. Issuance holds the
+  // client row FOR SHARE and the family row FOR UPDATE while it writes tokens; revocation takes the family row
+  // (or, for a rebind, the client row) first. A revocation that commits first makes issuance fail; one that
+  // waits revokes the tokens the issuance just committed.
+  // -------------------------------------------------------------------------
+
+  /** The client's current agent binding, locked against a concurrent rebind. Undefined when the client is gone. */
+  async lockClientBinding(tx: Queryable, clientId: string): Promise<string | null | undefined> {
+    const r = await tx.query<{ agent_id: string | null }>(`SELECT agent_id FROM oauth_clients WHERE id = $1 FOR SHARE`, [clientId]);
+    return r.rows[0] ? r.rows[0].agent_id : undefined;
+  }
+
+  async lockFamily(tx: Queryable, familyId: string): Promise<FamilyRow | null> {
+    const r = await tx.query<FamilyRow>(
+      `SELECT family_id, client_id, agent_id, revoked_at FROM oauth_token_families WHERE family_id = $1 FOR UPDATE`,
+      [familyId]
+    );
+    return r.rows[0] ?? null;
+  }
+
+  /**
+   * Revoke a grant: mark the family revoked, then every token in it. Runs in `q` when given (the caller's
+   * transaction), else in its own. Returns the number of tokens revoked by this call.
+   */
+  async revokeFamily(familyId: string, now: Date, q?: Queryable): Promise<number> {
+    const run = async (tx: Queryable): Promise<number> => {
+      await tx.query(`UPDATE oauth_token_families SET revoked_at = COALESCE(revoked_at, $2) WHERE family_id = $1`, [familyId, now]);
+      const r = await tx.query(`UPDATE oauth_tokens SET revoked_at = $2 WHERE family_id = $1 AND revoked_at IS NULL`, [familyId, now]);
+      return r.rowCount;
+    };
+    return q ? run(q) : this.db.transaction(run);
   }
 
   // -------------------------------------------------------------------------
@@ -231,8 +290,8 @@ export class OAuthStore {
     );
   }
 
-  async getToken(tokenHash: string): Promise<TokenRow | null> {
-    const r = await this.db.query<TokenRow>(
+  async getToken(tokenHash: string, q: Queryable = this.db): Promise<TokenRow | null> {
+    const r = await q.query<TokenRow>(
       `SELECT token_hash, kind, client_id, agent_id, family_id, scopes, resource, expires_at, rotated_at, revoked_at, last_used_at
        FROM oauth_tokens WHERE token_hash = $1`,
       [tokenHash]
@@ -240,30 +299,29 @@ export class OAuthStore {
     return r.rows[0] ?? null;
   }
 
-  /** Access token plus the client's current binding, for the verifier. */
-  async getAccessTokenForVerify(tokenHash: string): Promise<(TokenRow & { bound_agent_id: string | null }) | null> {
-    const r = await this.db.query<TokenRow & { bound_agent_id: string | null }>(
+  /** Access token plus the client's current binding and the grant's revocation, for the verifier. */
+  async getAccessTokenForVerify(
+    tokenHash: string
+  ): Promise<(TokenRow & { bound_agent_id: string | null; family_revoked_at: Date | null }) | null> {
+    const r = await this.db.query<TokenRow & { bound_agent_id: string | null; family_revoked_at: Date | null }>(
       `SELECT t.token_hash, t.kind, t.client_id, t.agent_id, t.family_id, t.scopes, t.resource, t.expires_at, t.rotated_at,
-              t.revoked_at, t.last_used_at, c.agent_id AS bound_agent_id
-       FROM oauth_tokens t JOIN oauth_clients c ON c.id = t.client_id
+              t.revoked_at, t.last_used_at, c.agent_id AS bound_agent_id, f.revoked_at AS family_revoked_at
+       FROM oauth_tokens t
+       JOIN oauth_clients c ON c.id = t.client_id
+       JOIN oauth_token_families f ON f.family_id = t.family_id
        WHERE t.token_hash = $1 AND t.kind = 'access'`,
       [tokenHash]
     );
     return r.rows[0] ?? null;
   }
 
-  /** Atomically retire a refresh token for rotation. False when it was already rotated or revoked (reuse). */
+  /** Retire a refresh token for rotation (inside the issuing transaction). False when it was already rotated or revoked. */
   async rotateRefresh(q: Queryable, tokenHash: string, now: Date): Promise<boolean> {
     const r = await q.query(
       `UPDATE oauth_tokens SET rotated_at = $2 WHERE token_hash = $1 AND kind = 'refresh' AND rotated_at IS NULL AND revoked_at IS NULL`,
       [tokenHash, now]
     );
     return r.rowCount > 0;
-  }
-
-  async revokeFamily(familyId: string, now: Date): Promise<number> {
-    const r = await this.db.query(`UPDATE oauth_tokens SET revoked_at = $2 WHERE family_id = $1 AND revoked_at IS NULL`, [familyId, now]);
-    return r.rowCount;
   }
 
   async revokeToken(tokenHash: string, now: Date): Promise<void> {
@@ -319,6 +377,14 @@ export class OAuthStore {
     // Used codes are kept a day past expiry so a late replay still revokes the tokens issued from them.
     const codes = await this.db.query(`DELETE FROM oauth_codes WHERE expires_at < $1::timestamptz - interval '1 day'`, [now]);
     const tokens = await this.db.query(`DELETE FROM oauth_tokens WHERE expires_at < $1`, [now]);
+    // A family with no code and no token left can never issue again.
+    await this.db.query(
+      `DELETE FROM oauth_token_families f
+       WHERE f.created_at < $1::timestamptz - interval '1 day'
+         AND NOT EXISTS (SELECT 1 FROM oauth_codes c WHERE c.family_id = f.family_id)
+         AND NOT EXISTS (SELECT 1 FROM oauth_tokens t WHERE t.family_id = f.family_id)`,
+      [now]
+    );
     await this.db.query(`DELETE FROM oauth_throttle_events WHERE at < $1::timestamptz - interval '1 hour'`, [now]);
     await this.db.query(`DELETE FROM oauth_lockouts WHERE locked_until < $1`, [now]);
     return { clients_deleted: clients.rowCount, codes_deleted: codes.rowCount, tokens_deleted: tokens.rowCount };

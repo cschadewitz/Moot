@@ -163,9 +163,9 @@ describe('authorization code flow', () => {
     expect((await h.app.request('/oauth/revoke', form({ token: 'whatever' }))).status).toBe(200);
   });
 
-  it('rejects a PKCE mismatch and burns the code', async () => {
+  it('rejects a PKCE mismatch without using up the code', async () => {
     const { client_id } = await registerClient(h);
-    const { challenge } = pkce();
+    const { verifier, challenge } = pkce();
     const params = authzParams(client_id, challenge);
     const cookie = await login(h, params);
     const loc = await approve(h, params, cookie, 'duet');
@@ -174,6 +174,10 @@ describe('authorization code flow', () => {
     const res = await tokenRequest(h, { grant_type: 'authorization_code', code, redirect_uri: REDIRECT, client_id, code_verifier: wrong });
     expect(res.status).toBe(400);
     expect(((await res.json()) as { error: string }).error).toBe('invalid_grant');
+    expect(h.audit.some((e) => e.action === 'oauth.token' && e.error === 'pkce_mismatch')).toBe(true);
+    // The holder of the real verifier can still redeem it.
+    const ok = await tokenRequest(h, { grant_type: 'authorization_code', code, redirect_uri: REDIRECT, client_id, code_verifier: verifier });
+    expect(ok.status).toBe(200);
   });
 
   it('a second use of a code fails and revokes the tokens issued from it', async () => {

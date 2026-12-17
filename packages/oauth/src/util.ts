@@ -50,7 +50,28 @@ export function isMootScope(s: string): s is Scope {
   return (ALL_SCOPES as readonly string[]).includes(s);
 }
 
-/** Space-separated scope string -> Moot scopes in canonical order (unknown values dropped). */
+/** A `scope` request parameter (RFC 6749 section 3.3), parsed strictly. */
+export type ScopeRequest =
+  /** Absent or blank: the server applies its default. */
+  | { kind: 'omitted' }
+  /** Moot scopes named, in canonical order. Empty when only offline_access was named. */
+  | { kind: 'ok'; scopes: Scope[]; offlineAccess: boolean }
+  /** At least one name is neither a Moot scope nor offline_access: the whole request is invalid_scope. */
+  | { kind: 'invalid'; unknown: string[] };
+
+export function parseScopeParam(raw: string | null | undefined): ScopeRequest {
+  if (raw === null || raw === undefined || raw.trim() === '') return { kind: 'omitted' };
+  const parts = [...new Set(raw.split(' ').filter((p) => p.length > 0))];
+  const unknown = parts.filter((p) => p !== OFFLINE_ACCESS && !isMootScope(p));
+  if (unknown.length > 0) return { kind: 'invalid', unknown: unknown.slice(0, 5).map((u) => u.slice(0, 64)) };
+  return { kind: 'ok', scopes: ALL_SCOPES.filter((s) => parts.includes(s)), offlineAccess: parts.includes(OFFLINE_ACCESS) };
+}
+
+/**
+ * Space-separated scope string -> Moot scopes in canonical order, other values ignored. Only for a client's
+ * registered `scope` metadata, which may also list scopes Moot does not use. Request parameters go through
+ * parseScopeParam, which rejects unknown names.
+ */
 export function parseScopes(raw: string | null | undefined): Scope[] {
   if (!raw) return [];
   const parts = new Set(raw.split(' ').filter((p) => p.length > 0));

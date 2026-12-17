@@ -64,9 +64,18 @@ Serves Dot (ChatGPT) and optionally Claude. Issuer = `PUBLIC_BASE_URL`. Resource
 ### Authorize (`GET /oauth/authorize`, `POST /oauth/authorize`)
 
 Parameters: `response_type=code`, `client_id`, `redirect_uri` (exact match with a registered URI), `code_challenge`
-(required) with `code_challenge_method=S256`, `state` (recommended), `scope` (optional; default all scopes the agent
-allows), `resource` (optional; if present must equal the resource URL). Invalid `client_id`/`redirect_uri` → an HTML
-error page (never redirect). Other errors → redirect with `error`, `error_description`, `state`, `iss`.
+(required) with `code_challenge_method=S256`, `state` (recommended), `scope` (optional, see below), `resource`
+(optional; if present must equal the resource URL). Invalid `client_id`/`redirect_uri` → an HTML error page (never
+redirect). Other errors → redirect with `error`, `error_description`, `state`, `iss`.
+
+`scope` (RFC 6749 section 3.3):
+- Omitted, blank, or only `offline_access`: the default, which is the client's registered Moot scopes when its
+  registration names any, else all Moot scopes.
+- Any name that is neither a Moot scope nor `offline_access` → `invalid_scope` (never silently dropped).
+- Moot scopes beyond what the client registered (when it registered Moot scopes) → `invalid_scope`.
+- `offline_access` is accepted and has no other effect: refresh tokens are always issued.
+- The grant is then narrowed to what the agent allows (`moot:write` only when `can_write`). If nothing is left,
+  approval redirects with `invalid_scope`; otherwise the token response's `scope` names what was granted.
 
 Owner sign-in (design Q14):
 - **Owner secret**: a form posting the password, compared with `safeEqual` against `MOOT_OWNER_SECRET`. 5 failures per IP per
@@ -95,14 +104,35 @@ binding**:
 ### Token (`POST /oauth/token`, form-encoded)
 
 - `grant_type=authorization_code`: `code`, `redirect_uri` (must match), `client_id` (or client auth), `code_verifier`
-  (S256 check). Single use: a second use revokes every token issued from that code. Returns
-  `{ access_token: moot_at_..., token_type: "Bearer", expires_in: 3600, refresh_token: moot_rt_..., scope }`.
+  (S256 check). Returns `{ access_token: moot_at_..., token_type: "Bearer", expires_in: 3600, refresh_token: moot_rt_..., scope }`.
   Refresh tokens are always issued (OpenAI's guide says ChatGPT may lose access without them).
-- `grant_type=refresh_token`: rotate. The old refresh token is invalidated; reuse of an invalidated refresh token revokes
-  the whole token family (audit `oauth.refresh_reuse`). `scope` may narrow, never widen.
+  Order of checks, all in one transaction with the code row locked: client, `redirect_uri`, PKCE, then used/expired,
+  grant, binding, agent and scope. A request that fails the `redirect_uri` or PKCE check changes nothing: an unused code
+  stays usable and a used one is not acted on. A second use of a code that passes both checks revokes the grant
+  (audit `code_reuse`). The code is marked used in the same commit that writes the tokens.
+- `grant_type=refresh_token`: rotate. The old refresh token is invalidated in the same commit that writes the new pair;
+  presenting an invalidated refresh token, or one of a revoked grant, revokes the whole grant (audit
+  `oauth.refresh_reuse`). `scope` may narrow the access token, never widen the grant; unknown names → `invalid_scope`;
+  blank or only `offline_access` means no narrowing.
 - Confidential clients authenticate with `client_secret_post` or `client_secret_basic`. Public clients (`none`) rely on PKCE.
 - Errors per RFC 6749 (`invalid_grant`, `invalid_client` 401, `invalid_request`, `unsupported_grant_type`, `invalid_scope`).
 - Responses carry `Cache-Control: no-store`.
+
+### Token families (grants)
+
+Each approval creates one grant: a row in `oauth_token_families` (migration 0201) that its code and every token
+issued from it point to. The grant's `revoked_at` is the source of truth:
+
+- Issuance (code exchange or refresh) holds the client row `FOR SHARE` and the grant row `FOR UPDATE` while it writes
+  tokens, and refuses a revoked grant or a changed binding.
+- Revocation (code replay, refresh reuse, `/oauth/revoke` of a refresh token) marks the grant revoked, then its tokens,
+  in one transaction. A rebind (`setBinding`) does the same for every grant of the client.
+- The access token verifier rejects a token whose grant is revoked, whatever the token row says.
+- Lock order everywhere: client row, code row, grant row, token rows.
+
+So a revocation that commits first makes a concurrent issuance fail, and one that has to wait revokes the tokens that
+issuance committed: once a grant is recorded as revoked, none of its tokens verifies. Cleanup deletes a grant a day
+after it has no code and no token left.
 
 ### Revoke (`POST /oauth/revoke`, RFC 7009)
 

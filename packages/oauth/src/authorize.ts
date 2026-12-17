@@ -1,7 +1,7 @@
 import { ALL_SCOPES, type Agent, type Scope } from '@moot/shared';
 import type { ClientResolver } from './clients.js';
 import type { ClientRow } from './store.js';
-import { agentAllowedScopes, intersectScopes, LIMITS, parseScopes } from './util.js';
+import { agentAllowedScopes, intersectScopes, LIMITS, parseScopeParam, parseScopes } from './util.js';
 
 /** Authorization request parameters echoed through the sign-in and consent forms, in this order. */
 export const AUTHZ_PARAMS = ['response_type', 'client_id', 'redirect_uri', 'code_challenge', 'code_challenge_method', 'state', 'scope', 'resource'] as const;
@@ -14,8 +14,11 @@ export interface AuthzRequest {
   redirectUriExplicit: boolean;
   codeChallenge: string;
   state: string | null;
-  /** Moot scopes named in `scope` (empty = default: everything the agent allows). */
-  requestedScopes: Scope[];
+  /**
+   * Moot scopes named in `scope`, or null when none was named (parameter omitted, blank, or only offline_access),
+   * in which case the default applies: the client's registered Moot scopes, else every Moot scope.
+   */
+  requestedScopes: Scope[] | null;
   resource: string | null;
   /** Canonical parameters to carry through forms and redirects. */
   params: Array<[string, string]>;
@@ -99,6 +102,15 @@ export async function validateAuthorizeRequest(
     return fail('invalid_target', `resource must be ${deps.resource}`);
   }
 
+  // Scope: unknown names are an error, not ignored, and a client may not ask for more than it registered.
+  const scopeReq = parseScopeParam(params.get('scope'));
+  if (scopeReq.kind === 'invalid') return fail('invalid_scope', `Unknown scope: ${scopeReq.unknown.join(' ')}`);
+  const requestedScopes = scopeReq.kind === 'ok' && scopeReq.scopes.length > 0 ? scopeReq.scopes : null;
+  const registered = parseScopes(client.scope);
+  if (requestedScopes && registered.length > 0 && requestedScopes.some((s) => !registered.includes(s))) {
+    return fail('invalid_scope', 'scope asks for more than the client registered');
+  }
+
   const out: Array<[string, string]> = [];
   for (const p of AUTHZ_PARAMS) {
     const v = params.get(p);
@@ -114,7 +126,7 @@ export async function validateAuthorizeRequest(
       redirectUriExplicit,
       codeChallenge: challenge,
       state,
-      requestedScopes: parseScopes(params.get('scope')),
+      requestedScopes,
       resource: resource === null ? null : deps.resource,
       params: out
     }
@@ -122,12 +134,13 @@ export async function validateAuthorizeRequest(
 }
 
 /**
- * Scopes for a grant: the requested Moot scopes (default all), narrowed by the client's registered scope
- * when it names Moot scopes, and by what the agent allows (moot:write only when can_write).
+ * Scopes for a grant. Requested Moot scopes when named, else the default: the client's registered Moot scopes
+ * when it registered any, else all of them. Always narrowed to the client's registration and to what the agent
+ * allows (moot:write only when can_write); the token response's `scope` reports the result.
  */
-export function grantScopes(requested: readonly Scope[], client: ClientRow, agent: Agent | null): Scope[] {
-  let s: Scope[] = requested.length > 0 ? [...requested] : [...ALL_SCOPES];
+export function grantScopes(requested: readonly Scope[] | null, client: ClientRow, agent: Agent | null): Scope[] {
   const registered = parseScopes(client.scope);
+  let s: Scope[] = requested && requested.length > 0 ? [...requested] : registered.length > 0 ? registered : [...ALL_SCOPES];
   if (registered.length > 0) s = intersectScopes(s, registered);
   if (agent) s = intersectScopes(s, agentAllowedScopes(agent));
   return s;

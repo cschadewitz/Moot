@@ -1,0 +1,6 @@
+{
+  "//": "Lets `node --test examples/demo/test/` work on Node 22: the directory resolves to all.mjs, which loads every *.test.mjs file.",
+  "private": true,
+  "type": "module",
+  "main": "all.mjs"
+}

@@ -1,0 +1,6 @@
+# Copy to .dev.vars for `wrangler dev` (never commit .dev.vars). Generate values with:
+#   node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
+MOOT_ENCRYPTION_KEY=<base64 of 32 random bytes>
+MOOT_SESSION_SECRET=<random string, at least 32 characters>
+MOOT_ADMIN_TOKEN=<random string>
+MOOT_OWNER_SECRET=<random string>

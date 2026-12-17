@@ -1,0 +1,8 @@
+# Local development only (apps/worker/scripts/smoke.mjs starts it with --var MOOT_INGEST_URL and the secret).
+# Deploy with infra/cloudflare (Terraform, email_relay_enabled = true).
+name = "moot-email-relay-dev"
+main = "dist/email-relay.js"
+compatibility_date = "2026-11-01"
+no_bundle = true
+find_additional_modules = false
+workers_dev = false

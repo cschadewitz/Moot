@@ -1,0 +1,24 @@
+{
+  "name": "@moot/server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "dist/main.js",
+  "scripts": {
+    "build": "tsc -b",
+    "typecheck": "tsc -b",
+    "start": "node dist/main.js",
+    "dev": "tsx src/main.ts"
+  },
+  "dependencies": {
+    "@hono/node-server": "^2.1.13",
+    "@moot/api": "*",
+    "@moot/core": "*",
+    "@moot/db": "*",
+    "@moot/delivery": "*",
+    "@moot/ingest": "*",
+    "@moot/oauth": "*",
+    "@moot/shared": "*",
+    "hono": "^5.0.3"
+  }
+}

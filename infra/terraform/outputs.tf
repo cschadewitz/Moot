@@ -33,10 +33,34 @@ output "resource_group_name" {
 }
 
 output "container_app_names" {
-  description = "Names of the api and dispatcher Container Apps."
+  description = "Names of the api and dispatcher Container Apps and of the migration job."
   value = {
-    api        = local.names.api
-    dispatcher = local.names.dispatcher
+    api         = local.names.api
+    dispatcher  = local.names.dispatcher
+    migrate_job = local.names.migrate_job
+  }
+}
+
+output "migrate_job_name" {
+  description = "Name of the migration job (Container Apps job)."
+  value       = local.names.migrate_job
+}
+
+output "migrate_command" {
+  description = "Starts the migration job. Run it after every apply that changes the image (and after the first one); the apps report ready once it has finished."
+  value       = "az containerapp job start --resource-group ${azurerm_resource_group.this.name} --name ${local.names.migrate_job}"
+}
+
+output "identity_principal_ids" {
+  description = "Principal IDs of the per-role managed identities (api, dispatcher, migrate)."
+  value       = { for role, id in azurerm_user_assigned_identity.this : role => id.principal_id }
+}
+
+output "network" {
+  description = "Private networking in use: the managed VNet (null when you bring your own or use a public database) and whether the database is private."
+  value = {
+    postgres_private = local.postgres_private
+    vnet_id          = one(azurerm_virtual_network.this[*].id)
   }
 }
 
@@ -46,7 +70,7 @@ output "container_app_environment_name" {
 }
 
 output "key_vault_name" {
-  description = "Key Vault holding database-url, encryption-key, session-secret, admin-token, owner-secret and any wake-secret-*."
+  description = "Key Vault holding postgres-admin-url, database-url-{migrator,api,dispatcher}, encryption-key, session-secret, admin-token, owner-secret and any wake-secret-*."
   value       = azurerm_key_vault.this.name
 }
 

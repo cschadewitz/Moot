@@ -2,10 +2,6 @@
 # Azure Database for PostgreSQL Flexible Server 16
 ###############################################################################
 
-locals {
-  postgres_private = var.postgres_delegated_subnet_id != null
-}
-
 resource "azurerm_postgresql_flexible_server" "this" {
   name                = local.names.postgres
   location            = azurerm_resource_group.this.location
@@ -15,7 +11,7 @@ resource "azurerm_postgresql_flexible_server" "this" {
   storage_mb          = var.postgres_storage_mb
 
   administrator_login    = local.postgres_admin_login
-  administrator_password = random_password.postgres_admin.result
+  administrator_password = random_password.postgres["admin"].result
 
   authentication {
     password_auth_enabled         = true
@@ -25,13 +21,18 @@ resource "azurerm_postgresql_flexible_server" "this" {
   backup_retention_days        = var.postgres_backup_retention_days
   geo_redundant_backup_enabled = false
 
-  # Public access (default): reachable only through the firewall rules below.
-  # Private access: VNet-injected into a delegated subnet, no public endpoint.
+  # Private access (default): VNet-injected into a delegated subnet, no public
+  # endpoint (network.tf). Public access (postgres_public_access = true):
+  # reachable only through the firewall rules below.
   public_network_access_enabled = !local.postgres_private
-  delegated_subnet_id           = var.postgres_delegated_subnet_id
-  private_dns_zone_id           = var.postgres_private_dns_zone_id
+  delegated_subnet_id           = local.postgres_subnet_id
+  private_dns_zone_id           = local.postgres_dns_zone_id
 
   tags = local.tags
+
+  # The server resolves through the private DNS zone, so the zone must be
+  # linked to the VNet first.
+  depends_on = [azurerm_private_dns_zone_virtual_network_link.postgres]
 
   lifecycle {
     # Azure picks an availability zone when none is given and reports it back;
@@ -65,9 +66,10 @@ resource "azurerm_postgresql_flexible_server_configuration" "extensions" {
   depends_on = [azurerm_postgresql_flexible_server_configuration.require_secure_transport]
 }
 
-# 0.0.0.0-0.0.0.0 is Azure's special rule for "allow Azure services and
-# resources" (any Azure tenant's outbound IPs). Container Apps without VNet
-# integration have no fixed outbound IPs, so this is how they connect.
+# Public access only. 0.0.0.0-0.0.0.0 is Azure's special rule for "allow Azure
+# services and resources": it admits every Azure tenant's outbound IPs, not just
+# this deployment's. Off unless postgres_allow_azure_services is set; private
+# access (the default) needs no firewall rules at all.
 resource "azurerm_postgresql_flexible_server_firewall_rule" "azure_services" {
   count = !local.postgres_private && var.postgres_allow_azure_services ? 1 : 0
 

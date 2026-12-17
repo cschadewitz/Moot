@@ -198,8 +198,10 @@ database and the demo tokens. Ask first: it cannot be undone.
 Reference: [`infra/terraform/README.md`](../infra/terraform/README.md).
 
 **B0. Approval gate. STOP** and ask the human to approve, quoting: target Azure, the subscription and
-region, the resources (Container Apps `moot-api` and `moot-dispatcher`, PostgreSQL Flexible Server B1ms,
-Key Vault, container registry, Log Analytics), and the cost of about 35 to 60 USD a month with the
+region, the resources (Container Apps `moot-api` and `moot-dispatcher`, the `moot-migrate` job, a private
+VNet, PostgreSQL Flexible Server B1ms without a public endpoint, Key Vault, container registry, three
+managed identities, Log Analytics), that this Terraform has not yet been applied to a live subscription
+(recommend a non-production subscription first), and the cost of about 35 to 60 USD a month with the
 defaults (Front Door adds about 35). Continue only after a clear yes.
 
 **B1. Configure.**
@@ -239,20 +241,33 @@ eval "$(terraform -chdir=infra/terraform output -raw acr_build_command)"
 # expect: the build log ends with "Run ID: ... was successful after ..."
 ```
 
-**B4. Phase 2: the apps.**
+**B4. Phase 2: the apps and the migration job, then run the job.**
 
 ```sh
 terraform -chdir=infra/terraform plan -input=false -out=phase2.tfplan
 terraform -chdir=infra/terraform apply -input=false phase2.tfplan
 # expect: "Apply complete!"
 rm -f infra/terraform/phase1.tfplan infra/terraform/phase2.tfplan
+
+RG=$(terraform -chdir=infra/terraform output -raw resource_group_name)
+JOB=$(terraform -chdir=infra/terraform output -raw migrate_job_name)
+EXEC=$(az containerapp job start -g "$RG" -n "$JOB" --query name -o tsv)
+for i in $(seq 1 60); do
+  STATUS=$(az containerapp job execution show -g "$RG" -n "$JOB" --job-execution-name "$EXEC" --query properties.status -o tsv)
+  case "$STATUS" in Succeeded|Failed|Stopped|Degraded) break ;; esac; sleep 10
+done; echo "$STATUS"
+# expect: Succeeded. If not: az containerapp job logs show -g "$RG" -n "$JOB" --container migrate
 ```
+
+The job creates the database roles and applies the migrations; the apps report ready only after it has
+succeeded. It is idempotent: run it again after every update that changes the image.
 
 Idempotency: `terraform apply` can be re-run at any time; with nothing to do it reports
 `No changes.` Re-running B3 pushes the same tag again, which does not roll out a new revision (use a new
 `image_tag` for updates, see the Terraform README).
 
-**B5. Verify the service.** The first start runs migrations; allow up to 5 minutes.
+**B5. Verify the service.** The apps pick up the migrated schema within a few seconds of the job; allow up
+to 5 minutes.
 
 ```sh
 MOOT_URL=$(terraform -chdir=infra/terraform output -raw public_base_url)
@@ -392,7 +407,7 @@ Replace the placeholders with the human's values and remove agents they do not w
 - No secret values in the file: omit `secret` to let Moot generate one (webhook wakes; email and GitHub
   ingest), or write `"env:NAME"` and have the human export `NAME` in the shell. A wake may instead use
   `"secret_ref": "env:NAME"`, which the **server** resolves from its own environment (Azure: the
-  `wake_secrets` Terraform variable).
+  `wake_secrets` Terraform variable, mapped into the dispatcher).
 - Slack ingest needs Slack's signing secret: `"secret": "env:SLACK_SIGNING_SECRET"`. A `claude_fire` wake
   needs the routine token: `"secret": "env:CLAUDE_FIRE_TOKEN"` and `"url":
   "https://api.anthropic.com/v1/claude_code/routines/<id>/fire"`. A `slack_nudge` wake needs the
@@ -624,7 +639,7 @@ Report to the human: the target, `MOOT_URL`, which checks passed, and anything t
 | B2 | `MissingSubscriptionRegistration` for `Microsoft.App` | Provider not registered and no rights to register | **STOP**: the human or a subscription owner runs `az provider register --namespace Microsoft.App` |
 | B3 | ACR Tasks unavailable | Subscription restriction | Build with Docker: "If ACR Tasks are not available" in the Terraform README |
 | B4 | Revision fails with image pull error | Image not pushed | Run B3, then B4 again |
-| B4 / B5 | Key Vault reference error, or `readyz` 503 for minutes | Identity role still propagating; migrations running | Wait, re-run B4; `az containerapp logs show -n moot-api -g <resource group> --type console` |
+| B4 / B5 | Key Vault reference error, or `readyz` 503 for minutes | Identity role still propagating; migration job not run or failed | Wait, re-run B4 (including the job); `az containerapp job logs show -n moot-migrate -g <resource group> --container migrate` and `az containerapp logs show -n moot-api -g <resource group> --type console` |
 | Any CLI | Exit 2 with `unauthorized` | Wrong admin token in `env.sh` | Re-create `env.sh`; never print the token to compare it |
 | Any CLI | Exit 3 | `MOOT_URL` unreachable | Check `MOOT_URL` and the service health |
 | 7.2 | Exit 1, `refers to environment variable NAME, which is not set` | The human has not exported a secret | Ask the human to export it in the shell, then re-run |

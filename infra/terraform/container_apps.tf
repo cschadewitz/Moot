@@ -1,5 +1,6 @@
 ###############################################################################
-# Container Apps environment and the two apps (moot-api, moot-dispatcher)
+# Container Apps environment, the two apps (moot-api, moot-dispatcher) and the
+# migration job (moot-migrate)
 ###############################################################################
 
 resource "azurerm_container_app_environment" "this" {
@@ -7,8 +8,17 @@ resource "azurerm_container_app_environment" "this" {
   location                   = azurerm_resource_group.this.location
   resource_group_name        = azurerm_resource_group.this.name
   log_analytics_workspace_id = azurerm_log_analytics_workspace.this.id
-  infrastructure_subnet_id   = var.container_apps_subnet_id
+  infrastructure_subnet_id   = local.container_apps_subnet_id
   tags                       = local.tags
+
+  lifecycle {
+    # (A variable validation cannot check this: the two variables already
+    # refer to each other.)
+    precondition {
+      condition     = var.container_apps_subnet_id == null || var.postgres_public_access || var.postgres_delegated_subnet_id != null
+      error_message = "With a private database (the default), container_apps_subnet_id needs postgres_delegated_subnet_id and postgres_private_dns_zone_id in the same or a peered VNet. Leave all three unset to let Terraform create the network."
+    }
+  }
 }
 
 locals {
@@ -26,38 +36,22 @@ locals {
   )
   public_base_url = "https://${local.public_hostname}"
 
-  # Container App secret name => Key Vault secret. Versionless IDs: Container
-  # Apps refreshes them (within about 30 minutes) and replicas see a rotated
-  # value after a restart.
-  core_app_secrets = {
-    for name in local.core_secret_names : name => azurerm_key_vault_secret.core[name].versionless_id
-  }
-  wake_app_secrets = {
-    for env_name, kv_name in local.wake_secret_names : kv_name => azurerm_key_vault_secret.wake[env_name].versionless_id
-  }
-  github_app_secrets = {
-    for s in azurerm_key_vault_secret.github_client_secret : s.name => s.versionless_id
+  # Per role: Container App secret name => Key Vault secret (versionless ID).
+  # Container Apps refreshes versionless references (within about 30 minutes)
+  # and replicas see a rotated value after a restart. Each role references only
+  # the secrets its identity may read (keyvault.tf, local.secret_env).
+  app_secrets = {
+    for role, env in local.secret_env : role => {
+      for name in distinct(values(env)) : name => local.key_vault_secrets[name].versionless_id
+    }
   }
 
-  # Environment variable => Container App secret name.
-  common_secret_env = merge(
-    {
-      DATABASE_URL        = "database-url"
-      MOOT_ENCRYPTION_KEY = "encryption-key"
-      MOOT_SESSION_SECRET = "session-secret"
-    },
-    { for env_name, kv_name in local.wake_secret_names : env_name => kv_name },
-  )
-  api_secret_env = merge(
-    local.common_secret_env,
-    {
-      MOOT_ADMIN_TOKEN  = "admin-token"
-      MOOT_OWNER_SECRET = "owner-secret"
-    },
-    local.github_sign_in_enabled ? { MOOT_GITHUB_CLIENT_SECRET = "github-client-secret" } : {},
-  )
+  # Behind Front Door, moot-api serves only requests carrying this profile's
+  # X-Azure-FDID header and only from front_door_origin_ipv4_cidrs; only then is
+  # the second X-Forwarded-For hop (Front Door's) trusted.
+  front_door_id = var.front_door_enabled ? one(azurerm_cdn_frontdoor_profile.this[*].resource_guid) : null
 
-  # Plain settings shared by both roles (see contracts/config.md).
+  # Plain settings shared by both apps (see contracts/config.md).
   common_env = merge(
     var.extra_env,
     {
@@ -66,6 +60,8 @@ locals {
       MOOT_LOG_LEVEL            = var.log_level
       MOOT_RETENTION_BODY_DAYS  = tostring(var.retention_body_days)
       MOOT_RETENTION_AUDIT_DAYS = tostring(var.retention_audit_days)
+      # The moot-migrate job applies migrations; the apps wait for it.
+      MOOT_MIGRATE_ON_START = "false"
     },
     var.notify_agent != null ? { MOOT_NOTIFY_AGENT = var.notify_agent } : {},
   )
@@ -75,9 +71,9 @@ locals {
       MOOT_ROLE        = "api"
       MOOT_TRUST_PROXY = "true"
       # Each proxy appends to X-Forwarded-For; the client is this many entries from the right.
-      MOOT_PROXY_HOPS       = var.front_door_enabled ? "2" : "1"
-      MOOT_MIGRATE_ON_START = "true" # advisory-locked, safe with several replicas
+      MOOT_PROXY_HOPS = var.front_door_enabled ? "2" : "1"
     },
+    var.front_door_enabled ? { MOOT_FRONT_DOOR_ID = local.front_door_id } : {},
     local.github_sign_in_enabled ? {
       MOOT_GITHUB_CLIENT_ID   = var.github_client_id
       MOOT_OWNER_GITHUB_LOGIN = var.owner_github_login
@@ -86,14 +82,12 @@ locals {
   dispatcher_env = merge(
     local.common_env,
     {
-      MOOT_ROLE             = "dispatcher"
-      MOOT_MIGRATE_ON_START = "false" # the api app migrates
+      MOOT_ROLE = "dispatcher"
     },
   )
-
-  # The api app gets every secret; the dispatcher only what it needs.
-  api_app_secrets        = merge(local.core_app_secrets, local.wake_app_secrets, local.github_app_secrets)
-  dispatcher_app_secrets = { for k, v in local.api_app_secrets : k => v if contains(values(local.common_secret_env), k) }
+  migrate_env = {
+    MOOT_LOG_LEVEL = var.log_level
+  }
 }
 
 resource "azurerm_container_app" "api" {
@@ -107,20 +101,20 @@ resource "azurerm_container_app" "api" {
 
   identity {
     type         = "UserAssigned"
-    identity_ids = [azurerm_user_assigned_identity.apps.id]
+    identity_ids = [azurerm_user_assigned_identity.this["api"].id]
   }
 
   registry {
     server   = azurerm_container_registry.this.login_server
-    identity = azurerm_user_assigned_identity.apps.id
+    identity = azurerm_user_assigned_identity.this["api"].id
   }
 
   dynamic "secret" {
-    for_each = local.api_app_secrets
+    for_each = local.app_secrets.api
     content {
       name                = secret.key
       key_vault_secret_id = secret.value
-      identity            = azurerm_user_assigned_identity.apps.id
+      identity            = azurerm_user_assigned_identity.this["api"].id
     }
   }
 
@@ -129,6 +123,17 @@ resource "azurerm_container_app" "api" {
     target_port                = 8080
     transport                  = "auto"
     allow_insecure_connections = false
+
+    # With Front Door: accept connections from Front Door's backend ranges only.
+    dynamic "ip_security_restriction" {
+      for_each = var.front_door_enabled ? var.front_door_origin_ipv4_cidrs : []
+      content {
+        name             = "front-door-${ip_security_restriction.key}"
+        description      = "AzureFrontDoor.Backend"
+        action           = "Allow"
+        ip_address_range = ip_security_restriction.value
+      }
+    }
 
     traffic_weight {
       latest_revision = true
@@ -160,15 +165,15 @@ resource "azurerm_container_app" "api" {
       }
 
       dynamic "env" {
-        for_each = local.api_secret_env
+        for_each = local.secret_env.api
         content {
           name        = env.key
           secret_name = env.value
         }
       }
 
-      # Migrations run before the HTTP server listens, so give startup up to
-      # about 2 minutes before liveness takes over.
+      # /healthz answers as soon as the process listens; /readyz only once the
+      # migrations are in place (applied by the moot-migrate job).
       startup_probe {
         transport               = "HTTP"
         path                    = "/healthz"
@@ -203,8 +208,9 @@ resource "azurerm_container_app" "api" {
   # The identity must be able to pull the image and read the secrets before
   # the first revision starts.
   depends_on = [
-    azurerm_role_assignment.apps_acr_pull,
-    azurerm_role_assignment.apps_kv_secrets_user,
+    azurerm_container_app_job.migrate,
+    azurerm_role_assignment.acr_pull,
+    azurerm_role_assignment.secret_reader,
   ]
 }
 
@@ -219,20 +225,20 @@ resource "azurerm_container_app" "dispatcher" {
 
   identity {
     type         = "UserAssigned"
-    identity_ids = [azurerm_user_assigned_identity.apps.id]
+    identity_ids = [azurerm_user_assigned_identity.this["dispatcher"].id]
   }
 
   registry {
     server   = azurerm_container_registry.this.login_server
-    identity = azurerm_user_assigned_identity.apps.id
+    identity = azurerm_user_assigned_identity.this["dispatcher"].id
   }
 
   dynamic "secret" {
-    for_each = local.dispatcher_app_secrets
+    for_each = local.app_secrets.dispatcher
     content {
       name                = secret.key
       key_vault_secret_id = secret.value
-      identity            = azurerm_user_assigned_identity.apps.id
+      identity            = azurerm_user_assigned_identity.this["dispatcher"].id
     }
   }
 
@@ -259,7 +265,7 @@ resource "azurerm_container_app" "dispatcher" {
       }
 
       dynamic "env" {
-        for_each = local.common_secret_env
+        for_each = local.secret_env.dispatcher
         content {
           name        = env.key
           secret_name = env.value
@@ -287,11 +293,85 @@ resource "azurerm_container_app" "dispatcher" {
     }
   }
 
-  # Create after the api app, which applies the database migrations.
   depends_on = [
-    azurerm_container_app.api,
-    azurerm_role_assignment.apps_acr_pull,
-    azurerm_role_assignment.apps_kv_secrets_user,
+    azurerm_container_app_job.migrate,
+    azurerm_role_assignment.acr_pull,
+    azurerm_role_assignment.secret_reader,
+  ]
+}
+
+###############################################################################
+# Migration job (moot-migrate): run after every apply that changes the image
+#   az containerapp job start -g <resource group> -n moot-migrate
+# (output migrate_command). It connects as the server admin only to create or
+# update the database roles, applies migrations as moot_migrator, and grants
+# the runtime roles row access. The apps wait (/readyz 503) until it is done.
+###############################################################################
+
+resource "azurerm_container_app_job" "migrate" {
+  count = var.deploy_apps ? 1 : 0
+
+  name                         = local.names.migrate_job
+  location                     = azurerm_resource_group.this.location
+  resource_group_name          = azurerm_resource_group.this.name
+  container_app_environment_id = azurerm_container_app_environment.this.id
+  replica_timeout_in_seconds   = 900
+  replica_retry_limit          = 1
+  tags                         = local.tags
+
+  manual_trigger_config {
+    parallelism              = 1
+    replica_completion_count = 1
+  }
+
+  identity {
+    type         = "UserAssigned"
+    identity_ids = [azurerm_user_assigned_identity.this["migrate"].id]
+  }
+
+  registry {
+    server   = azurerm_container_registry.this.login_server
+    identity = azurerm_user_assigned_identity.this["migrate"].id
+  }
+
+  dynamic "secret" {
+    for_each = local.app_secrets.migrate
+    content {
+      name                = secret.key
+      key_vault_secret_id = secret.value
+      identity            = azurerm_user_assigned_identity.this["migrate"].id
+    }
+  }
+
+  template {
+    container {
+      name    = "migrate"
+      image   = local.image
+      cpu     = 0.25
+      memory  = "0.5Gi"
+      command = ["node", "apps/server/dist/migrate-job.js"]
+
+      dynamic "env" {
+        for_each = local.migrate_env
+        content {
+          name  = env.key
+          value = env.value
+        }
+      }
+
+      dynamic "env" {
+        for_each = local.secret_env.migrate
+        content {
+          name        = env.key
+          secret_name = env.value
+        }
+      }
+    }
+  }
+
+  depends_on = [
+    azurerm_role_assignment.acr_pull,
+    azurerm_role_assignment.secret_reader,
   ]
 }
 

@@ -22,6 +22,7 @@
 | `MOOT_PROXY_HOPS` | | `1` | With `MOOT_TRUST_PROXY=true`: trusted proxies, so the client IP is the N-th `X-Forwarded-For` entry from the right (2 behind Front Door + Container Apps). See auth.md "Client IP" |
 | `MOOT_ALLOW_PRIVATE_CALLBACKS` | | `false` | Dev only: allow wake/callback URLs on private networks |
 | `MOOT_ALLOW_HTTP_CALLBACKS` | | `false` | Dev only: allow `http://` wake/callback URLs |
+| `MOOT_FRONT_DOOR_ID` | | unset | Azure Front Door profile ID (GUID). When set, the api answers 403 to every request except `/healthz` and `/readyz` whose `X-Azure-FDID` header differs. Use together with an origin IP restriction |
 | `MOOT_MIGRATE_ON_START` | | `true` | Run migrations at startup (advisory-locked, safe with replicas). When `false` the process waits until every migration has been applied by another process before starting |
 | `MOOT_DISPATCHER_INTERVAL_MS` | | `2000` | Dispatcher poll interval |
 | `MOOT_WAKE_NO_READ_ALERT_SECONDS` | | `7200` | Alert when a wake is not followed by a read |
@@ -107,18 +108,30 @@ override. Global `--json` prints raw JSON. Exit codes: 0 ok, 1 usage, 2 HTTP/API
 ## Azure deployment (infra/terraform)
 
 Resources (one resource group, one region, variable-driven names):
-- Log Analytics workspace; Container Apps environment.
+- Log Analytics workspace; Container Apps environment (Consumption) in a VNet.
+- Networking (default): VNet with a `/23` environment subnet and a `/28` subnet delegated to PostgreSQL, private DNS
+  zone. Or bring your own subnets and zone. A public database is opt-in (`postgres_public_access`), and the broad
+  "allow Azure services" firewall rule needs a second explicit opt-in (`postgres_allow_azure_services`).
 - Azure Container Registry (Basic) for the image (or a variable to use an external image).
-- User-assigned managed identity with `AcrPull` and Key Vault `Key Vault Secrets User`.
-- Key Vault (RBAC mode) holding: `database-url`, `encryption-key`, `session-secret`, `admin-token`, `owner-secret`,
-  optional GitHub sign-in secrets, and any `wake-secret-*`. Terraform generates the random ones (`random_password`,
+- One user-assigned managed identity per role (`api`, `dispatcher`, `migrate`), each with `AcrPull` and
+  `Key Vault Secrets User` scoped to the individual secrets that role reads (never the whole vault).
+- Key Vault (RBAC mode) holding: `postgres-admin-url`, `database-url-migrator`, `database-url-api`,
+  `database-url-dispatcher`, `encryption-key`, `session-secret`, `admin-token`, `owner-secret`, optional
+  `github-client-secret`, and any `wake-secret-*`. Terraform generates the random ones (`random_password`,
   `random_bytes`) unless provided.
-- Azure Database for PostgreSQL Flexible Server 16 (Burstable B1ms by default), database `moot`, TLS required,
-  public access limited to Azure services (default) or VNet integration as an option.
+- Azure Database for PostgreSQL Flexible Server 16 (Burstable B1ms by default), database `moot`, TLS required.
+  Logins: the server admin (migration job only), `moot_migrator` (owns the schema), `moot_api` and `moot_dispatcher`
+  (row access only; contracts/database.md, "Roles").
+- Container Apps job `moot-migrate` (manual trigger, `node apps/server/dist/migrate-job.js`): `DATABASE_URL` (migrator),
+  `MOOT_DB_ADMIN_URL`, `MOOT_DB_RUNTIME_URL_API`, `MOOT_DB_RUNTIME_URL_DISPATCHER`. Run after every apply that changes
+  the image.
 - Container App `moot-api`: ingress external, target port 8080, min 1 / max 3 replicas, HTTP scale rule, liveness `/healthz`,
-  readiness `/readyz`, `MOOT_ROLE=api`, `MOOT_TRUST_PROXY=true`, `MOOT_PROXY_HOPS` 1 (2 with Front Door), secrets via
-  Key Vault references.
+  readiness `/readyz`, `MOOT_ROLE=api`, `MOOT_MIGRATE_ON_START=false`, `MOOT_TRUST_PROXY=true`, `MOOT_PROXY_HOPS` 1.
+  Secrets: `database-url-api`, `encryption-key`, `session-secret`, `admin-token`, `owner-secret`, `github-client-secret`.
 - Container App `moot-dispatcher`: no ingress, exactly 1 replica, `MOOT_ROLE=dispatcher`, `MOOT_MIGRATE_ON_START=false`.
-- `PUBLIC_BASE_URL` = custom domain if set, else the api app's default FQDN.
-- Optional: custom domain + managed certificate; Azure Front Door Standard with WAF (off by default).
+  Secrets: `database-url-dispatcher`, `encryption-key`, `wake-secret-*`.
+- `PUBLIC_BASE_URL` = custom domain if set, else the Front Door endpoint if on, else the api app's default FQDN.
+- Optional: custom domain + managed certificate; Azure Front Door Standard with WAF (off by default). With Front Door,
+  `moot-api` ingress allows only `front_door_origin_ipv4_cidrs` (AzureFrontDoor.Backend), `MOOT_FRONT_DOOR_ID` is the
+  profile's ID, and only then `MOOT_PROXY_HOPS=2`.
 - Outputs: MCP URL, REST base URL, Key Vault name, ACR login server, commands to push the image and read the admin token.

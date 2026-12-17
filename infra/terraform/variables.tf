@@ -74,17 +74,18 @@ variable "tags" {
 
 variable "deploy_apps" {
   description = <<-EOT
-    Create the two Container Apps (and the custom domain binding). The image must exist
-    before the apps are created, so the first apply uses deploy_apps = false to build
-    everything else (including the registry), then `az acr build` pushes the image, then a
-    second apply with the default (true) creates the apps. See README.md.
+    Create the two Container Apps, the moot-migrate job (and the custom domain binding). The
+    image must exist before they are created, so the first apply uses deploy_apps = false to
+    build everything else (including the registry and the Key Vault access, which then has
+    time to propagate), then `az acr build` pushes the image, then a second apply with the
+    default (true) creates the apps and the job. See README.md.
   EOT
   type        = bool
   default     = true
 }
 
 variable "image" {
-  description = "Full image reference for both apps. Leave null to use <registry login server>/moot:<image_tag> in the registry created here."
+  description = "Full image reference for the apps and the migration job. Leave null to use <registry login server>/moot:<image_tag> in the registry created here."
   type        = string
   default     = null
 
@@ -176,7 +177,7 @@ variable "wake_secrets" {
     Extra wake secrets, keyed by environment variable name, for agents whose wake_secret_ref is
     env:NAME (e.g. { MOOT_WAKE_SECRET_GROK = "..." }). Each becomes a Key Vault secret named
     wake-secret-<name> (a MOOT_WAKE_SECRET_ prefix is dropped, '_' becomes '-', lowercased) and an
-    environment variable of the same NAME on both apps.
+    environment variable of the same NAME on moot-dispatcher (the only role that sends wakes).
   EOT
   type        = map(string)
   default     = {}
@@ -382,14 +383,34 @@ variable "postgres_backup_retention_days" {
   }
 }
 
-variable "postgres_allow_azure_services" {
-  description = "Public access mode only: add the firewall rule that lets Azure services (including Container Apps) connect. Required for the apps unless you use private access."
+variable "postgres_public_access" {
+  description = <<-EOT
+    Give the database a public endpoint (firewall-protected) instead of private access. Off by
+    default: Terraform creates a VNet (vnet_address_space) with a subnet for the Container Apps
+    environment and one delegated to PostgreSQL, and the server has no public endpoint.
+    Changing it re-creates the server and the Container Apps environment.
+  EOT
   type        = bool
-  default     = true
+  default     = false
+}
+
+variable "postgres_allow_azure_services" {
+  description = <<-EOT
+    Public access only: add Azure's "allow Azure services" firewall rule (0.0.0.0), which admits
+    connections from every Azure customer's outbound IPs, not just this deployment's. Without VNet
+    integration the apps need it to reach a public database. Prefer private access.
+  EOT
+  type        = bool
+  default     = false
+
+  validation {
+    condition     = !var.postgres_allow_azure_services || var.postgres_public_access
+    error_message = "postgres_allow_azure_services needs postgres_public_access = true (a private database has no firewall)."
+  }
 }
 
 variable "postgres_allowed_ip_ranges" {
-  description = "Public access mode only: extra firewall rules, e.g. { home = { start_ip_address = \"203.0.113.7\", end_ip_address = \"203.0.113.7\" } } to reach the database with psql."
+  description = "Public access only: extra firewall rules, e.g. { home = { start_ip_address = \"203.0.113.7\", end_ip_address = \"203.0.113.7\" } } to reach the database with psql."
   type = map(object({
     start_ip_address = string
     end_ip_address   = string
@@ -417,15 +438,27 @@ variable "postgres_extensions" {
 }
 
 ###############################################################################
-# Optional private networking (bring your own VNet)
+# Networking: Terraform-managed VNet (default) or bring your own
 ###############################################################################
+
+variable "vnet_address_space" {
+  description = "Address space of the VNet Terraform creates for private access (/22 or larger). The first /23 is the Container Apps subnet, the next /28 the PostgreSQL subnet. Must not overlap networks you peer with, or 169.254.0.0/16, 172.30.0.0/16, 172.31.0.0/16 and 192.0.2.0/24 (reserved by Container Apps)."
+  type        = string
+  default     = "10.40.0.0/22"
+
+  validation {
+    condition     = can(cidrhost(var.vnet_address_space, 0)) && can(regex("^[0-9.]+/[0-9]+$", var.vnet_address_space)) && try(tonumber(split("/", var.vnet_address_space)[1]) <= 22, false)
+    error_message = "vnet_address_space must be an IPv4 CIDR block of /22 or larger, e.g. 10.40.0.0/22."
+  }
+}
 
 variable "container_apps_subnet_id" {
   description = <<-EOT
-    Optional: subnet ID for the Container Apps environment (VNet integration). The environment
-    is Consumption-only, so the subnet must be /23 or larger, empty and not delegated.
-    Changing it re-creates the environment and both apps. Required when the database uses
-    private access.
+    Optional, bring your own network: subnet ID for the Container Apps environment. The
+    environment is Consumption-only, so the subnet must be /23 or larger, empty and not
+    delegated. With a private database, give postgres_delegated_subnet_id and
+    postgres_private_dns_zone_id too (all three or none: with none, Terraform creates the
+    network). Changing it re-creates the environment and the apps.
   EOT
   type        = string
   default     = null
@@ -438,10 +471,10 @@ variable "container_apps_subnet_id" {
 
 variable "postgres_delegated_subnet_id" {
   description = <<-EOT
-    Optional: subnet ID delegated to Microsoft.DBforPostgreSQL/flexibleServers. When set, the
-    server uses private access (no public endpoint, no firewall rules). Needs
+    Optional, bring your own network: subnet ID delegated to
+    Microsoft.DBforPostgreSQL/flexibleServers for the private server. Needs
     postgres_private_dns_zone_id and container_apps_subnet_id in the same (or a peered) VNet.
-    Changing it re-creates the server.
+    Leave unset to let Terraform create the network. Changing it re-creates the server.
   EOT
   type        = string
   default     = null
@@ -460,10 +493,15 @@ variable "postgres_delegated_subnet_id" {
     condition     = var.postgres_delegated_subnet_id == null || var.container_apps_subnet_id != null
     error_message = "Private database access needs container_apps_subnet_id too: the apps must run in the same (or a peered) VNet to reach the server."
   }
+
+  validation {
+    condition     = var.postgres_delegated_subnet_id == null || !var.postgres_public_access
+    error_message = "postgres_delegated_subnet_id is for private access; remove it or set postgres_public_access = false."
+  }
 }
 
 variable "postgres_private_dns_zone_id" {
-  description = "Optional: ID of a private DNS zone ending in .postgres.database.azure.com, linked to the VNet. Used with postgres_delegated_subnet_id."
+  description = "Optional, bring your own network: ID of a private DNS zone ending in .postgres.database.azure.com, linked to the VNet. Used with postgres_delegated_subnet_id."
   type        = string
   default     = null
 
@@ -543,9 +581,36 @@ variable "custom_domain_validation_method" {
 }
 
 variable "front_door_enabled" {
-  description = "Put Azure Front Door (with a WAF policy) in front of moot-api. Adds about 35 USD a month for Standard. Off by default."
+  description = <<-EOT
+    Put Azure Front Door (with a WAF policy) in front of moot-api. Adds about 35 USD a month for
+    Standard. Off by default. Needs front_door_origin_ipv4_cidrs: moot-api then accepts
+    connections only from those ranges and only requests carrying this profile's X-Azure-FDID
+    header, and only then trusts two X-Forwarded-For hops. Not yet tested against a live
+    deployment: try it in a non-production subscription first.
+  EOT
   type        = bool
   default     = false
+
+  validation {
+    condition     = !var.front_door_enabled || length(var.front_door_origin_ipv4_cidrs) > 0
+    error_message = "front_door_enabled needs front_door_origin_ipv4_cidrs (the AzureFrontDoor.Backend IPv4 ranges), so moot-api only accepts traffic from Front Door."
+  }
+}
+
+variable "front_door_origin_ipv4_cidrs" {
+  description = <<-EOT
+    With front_door_enabled: the IPv4 ranges of the AzureFrontDoor.Backend service tag. moot-api's
+    ingress allows only these. Get them with
+    az network list-service-tags --location <location> --query "values[?name=='AzureFrontDoor.Backend'].properties.addressPrefixes[] | [?!contains(@, ':')]"
+    and refresh them when Microsoft updates the tag (it publishes changes weekly).
+  EOT
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for c in var.front_door_origin_ipv4_cidrs : can(cidrhost(c, 0)) && can(regex("^[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+/[0-9]+$", c))])
+    error_message = "front_door_origin_ipv4_cidrs entries must be IPv4 CIDR blocks such as 147.243.0.0/16 (Container Apps ingress rules take IPv4 only)."
+  }
 }
 
 variable "front_door_sku_name" {

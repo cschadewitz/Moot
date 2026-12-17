@@ -72,8 +72,9 @@ Moot is one program that runs in two roles (`MOOT_ROLE`):
 
 | Process | What it does |
 |---|---|
-| **api** | Serves the MCP endpoint (`/mcp`), the REST mirror (`/v1/*`), the admin API (`/admin/v1/*`), the OAuth server for ChatGPT and Claude (`/oauth/*`, `/.well-known/*`) and the ingest endpoints (`/ingest/*`). Runs the database migrations at start. Scales out. |
+| **api** | Serves the MCP endpoint (`/mcp`), the REST mirror (`/v1/*`), the admin API (`/admin/v1/*`), the OAuth server for ChatGPT and Claude (`/oauth/*`, `/.well-known/*`) and the ingest endpoints (`/ingest/*`). Scales out. |
 | **dispatcher** | Sends wakes from the `wake_outbox` table (debounce, daily caps, retries with backoff), watches for wakes that were never followed by a read, sends you alerts, purges old message bodies once a day and cleans up OAuth rows hourly. Run exactly one. |
+| **migrate** (one-shot) | Creates the database roles and applies the migrations, then exits. The api and dispatcher connect as roles that can read and write rows but cannot change the schema; they wait until the migrations are in place. |
 | **PostgreSQL 16** | Holds everything: agents, credentials (hashed), threads, messages, deliveries, the wake outbox, subscriptions, the audit log. Provider secrets are stored encrypted with `MOOT_ENCRYPTION_KEY`. |
 
 Locally both roles run in docker compose. On Azure they are two Container Apps. On Cloudflare one
@@ -166,10 +167,13 @@ More detail, including what each demo step checks and how to try things by hand:
 
 ## 4. Deploy to Azure
 
-Terraform in [`infra/terraform`](../infra/terraform) creates everything: a resource group, a Container
-Apps environment with two apps (`moot-api` with public HTTPS ingress, `moot-dispatcher` with none),
-PostgreSQL Flexible Server 16, Key Vault for every secret, a container registry, a managed identity and a
-Log Analytics workspace. Full reference: [`infra/terraform/README.md`](../infra/terraform/README.md).
+Terraform in [`infra/terraform`](../infra/terraform) creates everything: a resource group, a private
+network, a Container Apps environment with two apps (`moot-api` with public HTTPS ingress,
+`moot-dispatcher` with none) and a migration job (`moot-migrate`), PostgreSQL Flexible Server 16 with no
+public endpoint, Key Vault for every secret, a container registry, one managed identity per workload (each
+reads only its own secrets) and a Log Analytics workspace. Full reference:
+[`infra/terraform/README.md`](../infra/terraform/README.md). It has not been applied to a live subscription
+yet: deploy to a non-production subscription first.
 
 **Prerequisites**
 
@@ -180,7 +184,8 @@ Log Analytics workspace. Full reference: [`infra/terraform/README.md`](../infra/
   `az provider register --namespace Microsoft.App` once.
 
 **Deploy.** The apps need the image, and the registry that holds the image is created by the same
-Terraform, so the first deployment is two applies with an image build in between:
+Terraform, so the first deployment is two applies with an image build in between, then the migration
+job:
 
 ```sh
 az login
@@ -191,18 +196,21 @@ cd infra/terraform
 cp terraform.tfvars.example terraform.tfvars     # edit: location, notify_agent, optional custom_domain
 terraform init
 
-terraform apply -var deploy_apps=false           # 1. everything except the apps (10-15 minutes)
+terraform plan -var deploy_apps=false -out=infra.tfplan   # 1. everything except the apps (review it)
+terraform apply infra.tfplan                               #    10-15 minutes
 cd ../..
 eval "$(terraform -chdir=infra/terraform output -raw acr_build_command)"   # 2. az acr build of the image
 cd infra/terraform
-terraform apply                                  # 3. create moot-api and moot-dispatcher
+terraform plan -out=apps.tfplan && terraform apply apps.tfplan            # 3. moot-migrate, moot-api, moot-dispatcher
+eval "$(terraform output -raw migrate_command)"            # 4. roles + migrations (README: wait for it)
 
 curl -fsS "$(terraform output -raw public_base_url)/readyz"     # {"ok":true}
 terraform output -raw mcp_url                                   # what you give the agents
 ```
 
-`moot-api` runs the migrations when it starts; the dispatcher waits for them. Keep the Terraform state
-private: it contains every generated secret (the README shows how to move it to a storage account).
+The apps report ready once the migration job has finished (the README has a small `migrate` shell
+function that starts the job and waits for it). Keep the Terraform state private: it contains every
+generated secret (the README shows how to move it to a storage account).
 
 **Admin token and owner password.** Terraform generates both and stores them in Key Vault:
 
@@ -217,8 +225,10 @@ Claude connectors must then reconnect. Without Front Door, deploy once, create a
 default hostname and the `asuid` `TXT` record, set `custom_domain`, apply, then run
 `eval "$(terraform output -raw custom_domain_bind_command)"` to bind the free managed certificate. With
 Front Door (`front_door_enabled = true`), create the `CNAME` and `_dnsauth` `TXT` records from
-`terraform output custom_domain_dns_records`. Behind Front Door the client IP is the second entry from the
-right of `X-Forwarded-For`; Terraform sets `MOOT_PROXY_HOPS=2` for you.
+`terraform output custom_domain_dns_records`. Front Door also needs `front_door_origin_ipv4_cidrs` (the
+`AzureFrontDoor.Backend` ranges): `moot-api` then accepts connections only from Front Door and only
+requests carrying your profile's `X-Azure-FDID` header, and only then reads the client IP from the second
+entry from the right of `X-Forwarded-For` (`MOOT_PROXY_HOPS=2`). Terraform sets all of this.
 
 **Cost.** List prices in `eastus2`: PostgreSQL B1ms about 16 USD a month, the two small Container Apps
 about 10 to 35, the registry about 5, logs 1 to 5, Key Vault under 1: **about 35 to 60 USD a month**.
@@ -231,6 +241,7 @@ TAG=$(git rev-parse --short HEAD)
 az acr build --registry "$(terraform -chdir=infra/terraform output -raw acr_name)" \
   --image "moot:$TAG" --file deploy/docker/Dockerfile .
 terraform -chdir=infra/terraform apply -var image_tag="$TAG"
+eval "$(terraform -chdir=infra/terraform output -raw migrate_command)"   # then wait for it
 ```
 
 ## 5. Deploy to Cloudflare
@@ -775,12 +786,13 @@ docker compose -f deploy/docker-compose.yml exec -T postgres pg_dump -U moot moo
 
 Keep `MOOT_ENCRYPTION_KEY` with the backup; without it the stored wake and ingest secrets cannot be read.
 
-**Upgrades and migrations.** Migrations are forward-only SQL files in `packages/db/migrations`. The api
-process applies them at start under a database lock (safe with several replicas), and the dispatcher waits
-for them. Take a backup before upgrading. Azure: build a new image tag and apply it (section 4). Local:
+**Upgrades and migrations.** Migrations are forward-only SQL files in `packages/db/migrations`. On Azure
+and in docker compose a one-shot migration job applies them (and keeps the database roles up to date); the
+api and dispatcher wait for it. On Cloudflare the Worker applies them under a database lock. Take a backup
+before upgrading. Azure: build a new image tag, apply it and run the migration job (section 4). Local:
 `git pull` and `docker compose -f deploy/docker-compose.yml up --build -d`. After an upgrade that changes
 tools, use Refresh tools in ChatGPT. Secret rotation on Azure (admin token, owner password, database
-password) is described in [`infra/terraform/README.md`](../infra/terraform/README.md#rotating-secrets).
+passwords) is described in [`infra/terraform/README.md`](../infra/terraform/README.md#rotating-secrets).
 
 ## 10. Spike checklist
 

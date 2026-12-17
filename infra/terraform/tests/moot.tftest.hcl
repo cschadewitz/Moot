@@ -92,7 +92,38 @@ mock_provider "azurerm" {
 
   mock_resource "azurerm_cdn_frontdoor_profile" {
     defaults = {
-      id = "/subscriptions/00000000-0000-0000-0000-000000000003/resourceGroups/rg-moot/providers/Microsoft.Cdn/profiles/afd-moot-test01"
+      id            = "/subscriptions/00000000-0000-0000-0000-000000000003/resourceGroups/rg-moot/providers/Microsoft.Cdn/profiles/afd-moot-test01"
+      resource_guid = "0f8c3b52-6d1e-4a7b-9c2d-1e2f3a4b5c6d"
+    }
+  }
+
+  mock_resource "azurerm_virtual_network" {
+    defaults = {
+      id = "/subscriptions/00000000-0000-0000-0000-000000000003/resourceGroups/rg-moot/providers/Microsoft.Network/virtualNetworks/vnet-moot"
+    }
+  }
+
+  mock_resource "azurerm_subnet" {
+    defaults = {
+      id = "/subscriptions/00000000-0000-0000-0000-000000000003/resourceGroups/rg-moot/providers/Microsoft.Network/virtualNetworks/vnet-moot/subnets/snet-mock"
+    }
+  }
+
+  mock_resource "azurerm_private_dns_zone" {
+    defaults = {
+      id = "/subscriptions/00000000-0000-0000-0000-000000000003/resourceGroups/rg-moot/providers/Microsoft.Network/privateDnsZones/psql-moot-test01.private.postgres.database.azure.com"
+    }
+  }
+
+  mock_resource "azurerm_private_dns_zone_virtual_network_link" {
+    defaults = {
+      id = "/subscriptions/00000000-0000-0000-0000-000000000003/resourceGroups/rg-moot/providers/Microsoft.Network/privateDnsZones/psql-moot-test01.private.postgres.database.azure.com/virtualNetworkLinks/vnet-moot"
+    }
+  }
+
+  mock_resource "azurerm_container_app_job" {
+    defaults = {
+      id = "/subscriptions/00000000-0000-0000-0000-000000000003/resourceGroups/rg-moot/providers/Microsoft.App/jobs/moot-migrate"
     }
   }
 
@@ -215,7 +246,7 @@ run "defaults" {
   assert {
     condition = (
       { for e in azurerm_container_app.api[0].template[0].container[0].env : e.name => e.secret_name if e.secret_name != null } == {
-        DATABASE_URL        = "database-url"
+        DATABASE_URL        = "database-url-api"
         MOOT_ENCRYPTION_KEY = "encryption-key"
         MOOT_SESSION_SECRET = "session-secret"
         MOOT_ADMIN_TOKEN    = "admin-token"
@@ -226,15 +257,54 @@ run "defaults" {
   }
 
   assert {
-    condition = alltrue([
-      for s in azurerm_container_app.api[0].secret : s.key_vault_secret_id != null && s.identity == azurerm_user_assigned_identity.apps.id
-    ])
-    error_message = "Every app secret must be a Key Vault reference read through the user-assigned identity."
+    condition = (
+      { for e in azurerm_container_app.api[0].template[0].container[0].env : e.name => e.value if e.value != null }["MOOT_MIGRATE_ON_START"] == "false" &&
+      { for e in azurerm_container_app.api[0].template[0].container[0].env : e.name => e.value if e.value != null }["MOOT_PROXY_HOPS"] == "1" &&
+      !contains([for e in azurerm_container_app.api[0].template[0].container[0].env : e.name], "MOOT_FRONT_DOOR_ID") &&
+      length(azurerm_container_app.api[0].ingress[0].ip_security_restriction) == 0
+    )
+    error_message = "Without Front Door the api trusts one proxy hop, has no Front Door check or IP restriction, and does not migrate."
+  }
+
+  # identities: one per role, each used only by its own workload
+  assert {
+    condition = (
+      toset(keys(azurerm_user_assigned_identity.this)) == toset(["api", "dispatcher", "migrate"]) &&
+      azurerm_user_assigned_identity.this["api"].name == "id-moot-api" &&
+      azurerm_user_assigned_identity.this["dispatcher"].name == "id-moot-dispatcher" &&
+      azurerm_user_assigned_identity.this["migrate"].name == "id-moot-migrate" &&
+      length(azurerm_role_assignment.acr_pull) == 3
+    )
+    error_message = "Expected one identity per role, each with AcrPull."
   }
 
   assert {
-    condition     = azurerm_container_app.api[0].registry[0].identity == azurerm_user_assigned_identity.apps.id
-    error_message = "Registry pulls must use the user-assigned identity."
+    condition = (
+      alltrue([for s in azurerm_container_app.api[0].secret : s.key_vault_secret_id != null && s.identity == azurerm_user_assigned_identity.this["api"].id]) &&
+      azurerm_container_app.api[0].registry[0].identity == azurerm_user_assigned_identity.this["api"].id &&
+      azurerm_container_app.api[0].identity[0].identity_ids == toset([azurerm_user_assigned_identity.this["api"].id])
+    )
+    error_message = "The api app must use its own identity for Key Vault references and registry pulls."
+  }
+
+  # Key Vault access: per secret, per role, never vault-wide
+  assert {
+    condition = toset(keys(azurerm_role_assignment.secret_reader)) == toset([
+      "api/database-url-api", "api/encryption-key", "api/session-secret", "api/admin-token", "api/owner-secret",
+      "dispatcher/database-url-dispatcher", "dispatcher/encryption-key",
+      "migrate/database-url-migrator", "migrate/postgres-admin-url", "migrate/database-url-api", "migrate/database-url-dispatcher",
+    ])
+    error_message = "Each role must be able to read exactly its own secrets."
+  }
+
+  assert {
+    condition = alltrue([
+      for k, a in azurerm_role_assignment.secret_reader :
+      a.role_definition_name == "Key Vault Secrets User" &&
+      a.scope == azurerm_key_vault_secret.core[split("/", k)[1]].resource_versionless_id &&
+      a.scope != azurerm_key_vault.this.id
+    ])
+    error_message = "Secret access must be Key Vault Secrets User scoped to the individual secret."
   }
 
   # dispatcher app
@@ -256,13 +326,51 @@ run "defaults" {
   }
 
   assert {
-    condition     = toset([for s in azurerm_container_app.dispatcher[0].secret : s.name]) == toset(["database-url", "encryption-key", "session-secret"])
-    error_message = "dispatcher should only get the secrets it needs."
+    condition = (
+      toset([for s in azurerm_container_app.dispatcher[0].secret : s.name]) == toset(["database-url-dispatcher", "encryption-key"]) &&
+      alltrue([for s in azurerm_container_app.dispatcher[0].secret : s.identity == azurerm_user_assigned_identity.this["dispatcher"].id]) &&
+      azurerm_container_app.dispatcher[0].registry[0].identity == azurerm_user_assigned_identity.this["dispatcher"].id
+    )
+    error_message = "dispatcher should only get the secrets it needs, through its own identity."
+  }
+
+  # migration job
+  assert {
+    condition = (
+      length(azurerm_container_app_job.migrate) == 1 &&
+      azurerm_container_app_job.migrate[0].name == "moot-migrate" &&
+      azurerm_container_app_job.migrate[0].template[0].container[0].command == tolist(["node", "apps/server/dist/migrate-job.js"]) &&
+      azurerm_container_app_job.migrate[0].template[0].container[0].image == output.image &&
+      length(azurerm_container_app_job.migrate[0].manual_trigger_config) == 1 &&
+      azurerm_container_app_job.migrate[0].registry[0].identity == azurerm_user_assigned_identity.this["migrate"].id
+    )
+    error_message = "The moot-migrate job must run migrate-job.js on demand with its own identity."
+  }
+
+  assert {
+    condition = (
+      { for e in azurerm_container_app_job.migrate[0].template[0].container[0].env : e.name => e.secret_name if e.secret_name != null } == {
+        DATABASE_URL                   = "database-url-migrator"
+        MOOT_DB_ADMIN_URL              = "postgres-admin-url"
+        MOOT_DB_RUNTIME_URL_API        = "database-url-api"
+        MOOT_DB_RUNTIME_URL_DISPATCHER = "database-url-dispatcher"
+      } &&
+      alltrue([for s in azurerm_container_app_job.migrate[0].secret : s.identity == azurerm_user_assigned_identity.this["migrate"].id])
+    )
+    error_message = "migration job secret env vars are wrong."
+  }
+
+  assert {
+    condition     = output.migrate_command == "az containerapp job start --resource-group rg-moot --name moot-migrate"
+    error_message = "migrate_command is wrong."
   }
 
   # secrets
   assert {
-    condition     = toset(keys(azurerm_key_vault_secret.core)) == toset(["database-url", "encryption-key", "session-secret", "admin-token", "owner-secret"])
+    condition = toset(keys(azurerm_key_vault_secret.core)) == toset([
+      "postgres-admin-url", "database-url-migrator", "database-url-api", "database-url-dispatcher",
+      "encryption-key", "session-secret", "admin-token", "owner-secret",
+    ])
     error_message = "Unexpected Key Vault secrets."
   }
 
@@ -272,8 +380,23 @@ run "defaults" {
   }
 
   assert {
-    condition     = can(regex("^postgres://mootadmin:[A-Za-z0-9]{40}@psql-moot-test01\\.postgres\\.database\\.azure\\.com:5432/moot\\?sslmode=require$", azurerm_key_vault_secret.core["database-url"].value))
-    error_message = "database-url secret has the wrong shape."
+    condition = alltrue([
+      for name, login in {
+        "postgres-admin-url"      = "mootadmin"
+        "database-url-migrator"   = "moot_migrator"
+        "database-url-api"        = "moot_api"
+        "database-url-dispatcher" = "moot_dispatcher"
+      } : can(regex("^postgres://${login}:[A-Za-z0-9]{40}@psql-moot-test01\\.postgres\\.database\\.azure\\.com:5432/moot\\?sslmode=require$", azurerm_key_vault_secret.core[name].value))
+    ])
+    error_message = "Database URL secrets have the wrong shape."
+  }
+
+  assert {
+    condition = length(distinct([
+      azurerm_key_vault_secret.core["postgres-admin-url"].value, azurerm_key_vault_secret.core["database-url-migrator"].value,
+      azurerm_key_vault_secret.core["database-url-api"].value, azurerm_key_vault_secret.core["database-url-dispatcher"].value,
+    ])) == 4 && azurerm_postgresql_flexible_server.this.administrator_password == random_password.postgres["admin"].result
+    error_message = "Each database role needs its own password."
   }
 
   assert {
@@ -281,21 +404,42 @@ run "defaults" {
     error_message = "Key Vault must use RBAC authorization."
   }
 
-  # database
+  # database: private by default, in a Terraform-managed VNet
   assert {
     condition = (
       azurerm_postgresql_flexible_server.this.version == "16" &&
       azurerm_postgresql_flexible_server.this.sku_name == "B_Standard_B1ms" &&
       azurerm_postgresql_flexible_server.this.storage_mb == 32768 &&
       azurerm_postgresql_flexible_server.this.backup_retention_days == 7 &&
-      azurerm_postgresql_flexible_server.this.public_network_access_enabled
+      !azurerm_postgresql_flexible_server.this.public_network_access_enabled &&
+      azurerm_postgresql_flexible_server.this.delegated_subnet_id == azurerm_subnet.postgres[0].id &&
+      azurerm_postgresql_flexible_server.this.private_dns_zone_id == azurerm_private_dns_zone.postgres[0].id
     )
-    error_message = "PostgreSQL defaults are wrong."
+    error_message = "PostgreSQL defaults are wrong (it must be private by default)."
   }
 
   assert {
-    condition     = length(azurerm_postgresql_flexible_server_firewall_rule.azure_services) == 1 && azurerm_postgresql_flexible_server_configuration.require_secure_transport.value == "on"
-    error_message = "Azure services firewall rule and TLS requirement expected."
+    condition = (
+      length(azurerm_postgresql_flexible_server_firewall_rule.azure_services) == 0 &&
+      length(azurerm_postgresql_flexible_server_firewall_rule.extra) == 0 &&
+      azurerm_postgresql_flexible_server_configuration.require_secure_transport.value == "on"
+    )
+    error_message = "A private database has no firewall rules; TLS stays required."
+  }
+
+  assert {
+    condition = (
+      azurerm_virtual_network.this[0].address_space == toset(["10.40.0.0/22"]) &&
+      azurerm_subnet.apps[0].address_prefixes == tolist(["10.40.0.0/23"]) &&
+      length(azurerm_subnet.apps[0].delegation) == 0 &&
+      azurerm_subnet.postgres[0].address_prefixes == tolist(["10.40.2.0/28"]) &&
+      azurerm_subnet.postgres[0].delegation[0].service_delegation[0].name == "Microsoft.DBforPostgreSQL/flexibleServers" &&
+      azurerm_private_dns_zone.postgres[0].name == "psql-moot-test01.private.postgres.database.azure.com" &&
+      azurerm_private_dns_zone_virtual_network_link.postgres[0].virtual_network_id == azurerm_virtual_network.this[0].id &&
+      azurerm_container_app_environment.this.infrastructure_subnet_id == azurerm_subnet.apps[0].id &&
+      output.network.postgres_private
+    )
+    error_message = "Managed VNet, subnets, DNS zone or environment subnet are wrong."
   }
 
   # optional parts are off
@@ -318,8 +462,13 @@ run "infrastructure_only_first_apply" {
   }
 
   assert {
-    condition     = length(azurerm_container_app.api) == 0 && length(azurerm_container_app.dispatcher) == 0
-    error_message = "deploy_apps = false must not create the apps."
+    condition     = length(azurerm_container_app.api) == 0 && length(azurerm_container_app.dispatcher) == 0 && length(azurerm_container_app_job.migrate) == 0
+    error_message = "deploy_apps = false must not create the apps or the migration job."
+  }
+
+  assert {
+    condition     = length(azurerm_role_assignment.secret_reader) == 11 && length(azurerm_role_assignment.acr_pull) == 3
+    error_message = "Registry and Key Vault access must exist before the apps, so it can propagate."
   }
 
   assert {
@@ -373,8 +522,9 @@ run "front_door_with_custom_domain" {
   command = apply
 
   variables {
-    front_door_enabled = true
-    custom_domain      = "moot.example.com"
+    front_door_enabled           = true
+    front_door_origin_ipv4_cidrs = ["147.243.0.0/16", "13.73.248.8/29"]
+    custom_domain                = "moot.example.com"
   }
 
   assert {
@@ -398,6 +548,22 @@ run "front_door_with_custom_domain" {
   }
 
   assert {
+    condition = (
+      { for e in azurerm_container_app.api[0].template[0].container[0].env : e.name => e.value if e.value != null }["MOOT_FRONT_DOOR_ID"] == "0f8c3b52-6d1e-4a7b-9c2d-1e2f3a4b5c6d" &&
+      { for e in azurerm_container_app.api[0].template[0].container[0].env : e.name => e.value if e.value != null }["MOOT_PROXY_HOPS"] == "2"
+    )
+    error_message = "Behind Front Door the api must check the profile's X-Azure-FDID and trust two hops."
+  }
+
+  assert {
+    condition = (
+      [for r in azurerm_container_app.api[0].ingress[0].ip_security_restriction : r.ip_address_range] == ["147.243.0.0/16", "13.73.248.8/29"] &&
+      alltrue([for r in azurerm_container_app.api[0].ingress[0].ip_security_restriction : r.action == "Allow"])
+    )
+    error_message = "Behind Front Door the api ingress must allow only the Front Door backend ranges."
+  }
+
+  assert {
     condition     = length(azurerm_cdn_frontdoor_firewall_policy.this[0].managed_rule) == 0 && azurerm_cdn_frontdoor_firewall_policy.this[0].mode == "Prevention"
     error_message = "Standard WAF has custom rules only."
   }
@@ -413,6 +579,7 @@ run "front_door_default_hostname" {
 
   variables {
     front_door_enabled               = true
+    front_door_origin_ipv4_cidrs     = ["147.243.0.0/16"]
     front_door_sku_name              = "Premium_AzureFrontDoor"
     front_door_managed_rules_enabled = true
   }
@@ -451,9 +618,22 @@ run "wake_and_github_secrets" {
   assert {
     condition = (
       { for e in azurerm_container_app.dispatcher[0].template[0].container[0].env : e.name => e.secret_name if e.secret_name != null }["MOOT_WAKE_SECRET_GROK"] == "wake-secret-grok" &&
-      { for e in azurerm_container_app.api[0].template[0].container[0].env : e.name => e.secret_name if e.secret_name != null }["DOT_HOOK_SECRET"] == "wake-secret-dot-hook-secret"
+      { for e in azurerm_container_app.dispatcher[0].template[0].container[0].env : e.name => e.secret_name if e.secret_name != null }["DOT_HOOK_SECRET"] == "wake-secret-dot-hook-secret" &&
+      !contains([for e in azurerm_container_app.api[0].template[0].container[0].env : e.name], "MOOT_WAKE_SECRET_GROK") &&
+      !contains([for s in azurerm_container_app.api[0].secret : s.name], "wake-secret-grok")
     )
-    error_message = "Wake secrets must be env vars on both apps."
+    error_message = "Wake secrets belong on the dispatcher only."
+  }
+
+  assert {
+    condition = (
+      contains(keys(azurerm_role_assignment.secret_reader), "dispatcher/wake-secret-grok") &&
+      contains(keys(azurerm_role_assignment.secret_reader), "dispatcher/wake-secret-dot-hook-secret") &&
+      contains(keys(azurerm_role_assignment.secret_reader), "api/github-client-secret") &&
+      !contains(keys(azurerm_role_assignment.secret_reader), "api/wake-secret-grok") &&
+      !contains(keys(azurerm_role_assignment.secret_reader), "dispatcher/github-client-secret")
+    )
+    error_message = "Wake and GitHub secret access must follow the role that uses them."
   }
 
   assert {
@@ -474,7 +654,7 @@ run "wake_and_github_secrets" {
   }
 }
 
-run "private_database" {
+run "private_database_own_network" {
   command = apply
 
   variables {
@@ -489,9 +669,67 @@ run "private_database" {
       !azurerm_postgresql_flexible_server.this.public_network_access_enabled &&
       length(azurerm_postgresql_flexible_server_firewall_rule.azure_services) == 0 &&
       length(azurerm_postgresql_flexible_server_firewall_rule.extra) == 0 &&
-      azurerm_container_app_environment.this.infrastructure_subnet_id == var.container_apps_subnet_id
+      azurerm_container_app_environment.this.infrastructure_subnet_id == var.container_apps_subnet_id &&
+      azurerm_postgresql_flexible_server.this.delegated_subnet_id == var.postgres_delegated_subnet_id &&
+      azurerm_postgresql_flexible_server.this.private_dns_zone_id == var.postgres_private_dns_zone_id
     )
-    error_message = "Private access must disable the public endpoint and firewall rules."
+    error_message = "Private access must disable the public endpoint and firewall rules and use the given subnets."
+  }
+
+  assert {
+    condition     = length(azurerm_virtual_network.this) == 0 && length(azurerm_private_dns_zone.postgres) == 0
+    error_message = "With your own network, Terraform must not create one."
+  }
+}
+
+run "public_database_opt_in" {
+  command = apply
+
+  variables {
+    postgres_public_access        = true
+    postgres_allow_azure_services = true
+    postgres_allowed_ip_ranges    = { home = { start_ip_address = "203.0.113.7", end_ip_address = "203.0.113.7" } }
+  }
+
+  assert {
+    condition = (
+      azurerm_postgresql_flexible_server.this.public_network_access_enabled &&
+      azurerm_postgresql_flexible_server.this.delegated_subnet_id == null &&
+      length(azurerm_postgresql_flexible_server_firewall_rule.azure_services) == 1 &&
+      length(azurerm_postgresql_flexible_server_firewall_rule.extra) == 1 &&
+      length(azurerm_virtual_network.this) == 0 &&
+      azurerm_container_app_environment.this.infrastructure_subnet_id == null &&
+      !output.network.postgres_private
+    )
+    error_message = "Public access must be explicit, with the Azure services rule only when asked for."
+  }
+}
+
+run "public_database_without_azure_services_warns" {
+  command = plan
+
+  variables {
+    postgres_public_access = true
+  }
+
+  assert {
+    condition     = length(azurerm_postgresql_flexible_server_firewall_rule.azure_services) == 0
+    error_message = "The Azure services rule must stay off unless asked for."
+  }
+
+  expect_failures = [check.public_database_reachable]
+}
+
+run "custom_vnet_address_space" {
+  command = plan
+
+  variables {
+    vnet_address_space = "172.20.8.0/22"
+  }
+
+  assert {
+    condition     = azurerm_subnet.apps[0].address_prefixes == tolist(["172.20.8.0/23"]) && azurerm_subnet.postgres[0].address_prefixes == tolist(["172.20.10.0/28"])
+    error_message = "Subnets must be carved from vnet_address_space."
   }
 }
 
@@ -537,10 +775,62 @@ run "rejects_managed_rules_on_standard" {
 
   variables {
     front_door_enabled               = true
+    front_door_origin_ipv4_cidrs     = ["147.243.0.0/16"]
     front_door_managed_rules_enabled = true
   }
 
   expect_failures = [var.front_door_managed_rules_enabled]
+}
+
+run "rejects_azure_services_rule_on_private_database" {
+  command = plan
+
+  variables {
+    postgres_allow_azure_services = true
+  }
+
+  expect_failures = [var.postgres_allow_azure_services]
+}
+
+run "rejects_own_app_subnet_without_database_subnet" {
+  command = plan
+
+  variables {
+    container_apps_subnet_id = "/subscriptions/00000000-0000-0000-0000-000000000003/resourceGroups/rg-net/providers/Microsoft.Network/virtualNetworks/vnet-moot/subnets/snet-apps"
+  }
+
+  expect_failures = [azurerm_container_app_environment.this]
+}
+
+run "rejects_small_vnet" {
+  command = plan
+
+  variables {
+    vnet_address_space = "10.40.0.0/24"
+  }
+
+  expect_failures = [var.vnet_address_space]
+}
+
+run "rejects_front_door_without_origin_ranges" {
+  command = plan
+
+  variables {
+    front_door_enabled = true
+  }
+
+  expect_failures = [var.front_door_enabled]
+}
+
+run "rejects_ipv6_origin_ranges" {
+  command = plan
+
+  variables {
+    front_door_enabled           = true
+    front_door_origin_ipv4_cidrs = ["2a01:111:2050::/44"]
+  }
+
+  expect_failures = [var.front_door_origin_ipv4_cidrs]
 }
 
 run "rejects_private_database_without_app_subnet" {

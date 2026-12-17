@@ -2,9 +2,12 @@
 # Optional Azure Front Door (Standard or Premium) with a WAF policy.
 # Off by default (front_door_enabled = false).
 #
-# Note: moot-api keeps its public *.azurecontainerapps.io endpoint, so clients
-# that know it can bypass Front Door. Give agents only the Front Door (or custom
-# domain) URL; PUBLIC_BASE_URL already points there.
+# Origin lock-down: moot-api keeps its *.azurecontainerapps.io endpoint, but its
+# ingress then allows only front_door_origin_ipv4_cidrs (the AzureFrontDoor.Backend
+# ranges, shared by every Front Door customer), and the app itself answers 403
+# to any request without this profile's X-Azure-FDID header (MOOT_FRONT_DOOR_ID,
+# container_apps.tf). Only with both in place does moot-api trust Front Door's
+# X-Forwarded-For entry (MOOT_PROXY_HOPS=2).
 ###############################################################################
 
 locals {

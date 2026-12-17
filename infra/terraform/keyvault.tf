@@ -1,5 +1,5 @@
 ###############################################################################
-# Key Vault (RBAC mode) and the secrets the apps read through the identity
+# Key Vault (RBAC mode) and the secrets each role reads through its identity
 ###############################################################################
 
 resource "azurerm_key_vault" "this" {
@@ -22,14 +22,6 @@ resource "azurerm_role_assignment" "deployer_kv_secrets_officer" {
   scope                = azurerm_key_vault.this.id
   role_definition_name = "Key Vault Secrets Officer"
   principal_id         = data.azurerm_client_config.current.object_id
-}
-
-# Lets the apps' identity read secret values (Container Apps Key Vault references).
-resource "azurerm_role_assignment" "apps_kv_secrets_user" {
-  scope                = azurerm_key_vault.this.id
-  role_definition_name = "Key Vault Secrets User"
-  principal_id         = azurerm_user_assigned_identity.apps.principal_id
-  principal_type       = "ServicePrincipal"
 }
 
 ###############################################################################
@@ -58,8 +50,12 @@ resource "random_password" "owner_secret" {
   special = false
 }
 
-# Letters and digits only, so it can sit in the database URL without escaping.
-resource "random_password" "postgres_admin" {
+# Database passwords: letters and digits only, so they sit in URLs without
+# escaping. The server admin is used only by the migration job, to create the
+# roles below; the apps never see it.
+resource "random_password" "postgres" {
+  for_each = toset(["admin", "migrator", "api", "dispatcher"])
+
   length      = 40
   special     = false
   min_upper   = 2
@@ -70,23 +66,41 @@ resource "random_password" "postgres_admin" {
 locals {
   postgres_admin_login = "mootadmin"
 
-  database_url = format(
-    "postgres://%s:%s@%s:5432/%s?sslmode=require",
-    local.postgres_admin_login,
-    urlencode(random_password.postgres_admin.result),
-    azurerm_postgresql_flexible_server.this.fqdn,
-    azurerm_postgresql_flexible_server_database.moot.name,
-  )
+  # Database roles (contracts/database.md, "Roles"): the migration job connects
+  # as the admin to create and update the other three, runs the migrations as
+  # moot_migrator (owner of the schema) and gives the runtime roles row access
+  # only. The apps cannot change the schema or create roles.
+  postgres_logins = {
+    admin      = local.postgres_admin_login
+    migrator   = "moot_migrator"
+    api        = "moot_api"
+    dispatcher = "moot_dispatcher"
+  }
+  database_urls = {
+    for role, login in local.postgres_logins : role => format(
+      "postgres://%s:%s@%s:5432/%s?sslmode=require",
+      login,
+      urlencode(random_password.postgres[role].result),
+      azurerm_postgresql_flexible_server.this.fqdn,
+      azurerm_postgresql_flexible_server_database.moot.name,
+    )
+  }
 
   # Key Vault secret names are fixed (contracts/config.md). The name list is kept
   # apart from the (sensitive) values so it can drive for_each.
-  core_secret_names = ["database-url", "encryption-key", "session-secret", "admin-token", "owner-secret"]
+  core_secret_names = [
+    "postgres-admin-url", "database-url-migrator", "database-url-api", "database-url-dispatcher",
+    "encryption-key", "session-secret", "admin-token", "owner-secret",
+  ]
   core_secret_values = {
-    "database-url"   = local.database_url
-    "encryption-key" = var.encryption_key != null ? var.encryption_key : random_bytes.encryption_key.base64
-    "session-secret" = var.session_secret != null ? var.session_secret : random_password.session_secret.result
-    "admin-token"    = var.admin_token != null ? var.admin_token : random_password.admin_token.result
-    "owner-secret"   = var.owner_secret != null ? var.owner_secret : random_password.owner_secret.result
+    "postgres-admin-url"      = local.database_urls.admin
+    "database-url-migrator"   = local.database_urls.migrator
+    "database-url-api"        = local.database_urls.api
+    "database-url-dispatcher" = local.database_urls.dispatcher
+    "encryption-key"          = var.encryption_key != null ? var.encryption_key : random_bytes.encryption_key.base64
+    "session-secret"          = var.session_secret != null ? var.session_secret : random_password.session_secret.result
+    "admin-token"             = var.admin_token != null ? var.admin_token : random_password.admin_token.result
+    "owner-secret"            = var.owner_secret != null ? var.owner_secret : random_password.owner_secret.result
   }
 
   github_sign_in_enabled = var.github_client_id != null
@@ -96,6 +110,42 @@ locals {
     for k in nonsensitive(keys(var.wake_secrets)) :
     k => "wake-secret-${lower(replace(trimprefix(k, "MOOT_WAKE_SECRET_"), "_", "-"))}"
   }
+
+  # Environment variable => Key Vault secret name, per role. Each role's
+  # identity can read exactly these secrets and no others.
+  secret_env = {
+    api = merge(
+      {
+        DATABASE_URL        = "database-url-api"
+        MOOT_ENCRYPTION_KEY = "encryption-key"
+        MOOT_SESSION_SECRET = "session-secret"
+        MOOT_ADMIN_TOKEN    = "admin-token"
+        MOOT_OWNER_SECRET   = "owner-secret"
+      },
+      local.github_sign_in_enabled ? { MOOT_GITHUB_CLIENT_SECRET = "github-client-secret" } : {},
+    )
+    # The dispatcher sends the wakes, so it alone gets the wake secrets.
+    dispatcher = merge(
+      {
+        DATABASE_URL        = "database-url-dispatcher"
+        MOOT_ENCRYPTION_KEY = "encryption-key"
+      },
+      local.wake_secret_names,
+    )
+    migrate = {
+      DATABASE_URL                   = "database-url-migrator"
+      MOOT_DB_ADMIN_URL              = "postgres-admin-url"
+      MOOT_DB_RUNTIME_URL_API        = "database-url-api"
+      MOOT_DB_RUNTIME_URL_DISPATCHER = "database-url-dispatcher"
+    }
+  }
+
+  # "<role>/<secret>" => assignment. Keys are known at plan time.
+  secret_readers = merge([
+    for role, env in local.secret_env : {
+      for name in distinct(values(env)) : "${role}/${name}" => { role = role, secret = name }
+    }
+  ]...)
 }
 
 # Secrets are written only after the database exists (depends_on below). Besides
@@ -145,4 +195,24 @@ resource "azurerm_key_vault_secret" "wake" {
     azurerm_role_assignment.deployer_kv_secrets_officer,
     azurerm_postgresql_flexible_server_database.moot,
   ]
+}
+
+locals {
+  # Key Vault secret name => secret, for the role assignments and app references.
+  key_vault_secrets = merge(
+    azurerm_key_vault_secret.core,
+    { for s in azurerm_key_vault_secret.github_client_secret : s.name => s },
+    { for env_name, s in azurerm_key_vault_secret.wake : local.wake_secret_names[env_name] => s },
+  )
+}
+
+# Each role's identity may read only its own secrets: "Key Vault Secrets User"
+# scoped to the individual secret, never to the whole vault.
+resource "azurerm_role_assignment" "secret_reader" {
+  for_each = local.secret_readers
+
+  scope                = local.key_vault_secrets[each.value.secret].resource_versionless_id
+  role_definition_name = "Key Vault Secrets User"
+  principal_id         = azurerm_user_assigned_identity.this[each.value.role].principal_id
+  principal_type       = "ServicePrincipal"
 }

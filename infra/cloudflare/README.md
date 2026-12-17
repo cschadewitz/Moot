@@ -131,6 +131,9 @@ when `rate_limit_enabled` is on).
   companies publish them in their connector / IP allowlisting documentation; check them when you enable this).
 - Plans differ in the periods, timeouts and fields allowed. The defaults (10 s period, 10 s timeout, IP-based
   counting) are the Free plan's settings; raise them on paid plans.
+- The Free plan accepts only the path (and verified bot) in a rate-limiting expression. There, set
+  `rate_limit_match_host = false` and leave `rate_limit_exempt_cidrs` empty: the rule then covers `/mcp`, `/v1/*`
+  and `/oauth/*` on every hostname of the zone, which is fine for a zone that serves only Moot on those paths.
 - A zone has one `http_ratelimit` entry-point ruleset. If yours already has one, import it instead of creating
   a second (`terraform import 'cloudflare_ruleset.rate_limit[0]' 'zones/<zone_id>/<ruleset_id>'`).
 - Moot's own limits apply regardless: per-agent post limits and the per-IP auth-failure limiter (keyed on

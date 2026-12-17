@@ -10,7 +10,7 @@
 locals {
   rate_limit_paths = "(http.request.uri.path eq \"/mcp\" or starts_with(http.request.uri.path, \"/v1/\") or starts_with(http.request.uri.path, \"/oauth/\"))"
   rate_limit_expression = join(" and ", compact([
-    var.custom_domain == null ? "" : "http.host eq \"${var.custom_domain}\"",
+    var.custom_domain == null || !var.rate_limit_match_host ? "" : "http.host eq \"${var.custom_domain}\"",
     local.rate_limit_paths,
     length(var.rate_limit_exempt_cidrs) == 0 ? "" : "not ip.src in {${join(" ", var.rate_limit_exempt_cidrs)}}",
   ]))

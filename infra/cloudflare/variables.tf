@@ -391,13 +391,18 @@ variable "owner_github_login" {
 ###############################################################################
 
 variable "rate_limit_enabled" {
-  description = "Create a zone rate-limiting rule (http_ratelimit phase) for /mcp, /v1 and /oauth on custom_domain. Needs custom_domain and zone_id. The zone must not already have an http_ratelimit entry-point ruleset (import it instead). Moot's own per-agent and per-IP limits apply either way."
+  description = "Create a zone rate-limiting rule (http_ratelimit phase) for /mcp, /v1 and /oauth on custom_domain. Needs custom_domain, zone_id and workers_dev_enabled = false. The zone must not already have an http_ratelimit entry-point ruleset (import it instead). Moot's own per-agent and per-IP limits apply either way."
   type        = bool
   default     = false
 
   validation {
     condition     = !var.rate_limit_enabled || var.custom_domain != null
     error_message = "rate_limit_enabled needs custom_domain (and zone_id): workers.dev traffic cannot be filtered by your zone's rules."
+  }
+
+  validation {
+    condition     = !var.rate_limit_enabled || !var.workers_dev_enabled
+    error_message = "rate_limit_enabled needs workers_dev_enabled = false: requests sent to the workers.dev URL skip your zone's rules, so the rule would only cover part of the traffic."
   }
 }
 

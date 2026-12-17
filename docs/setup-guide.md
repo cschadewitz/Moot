@@ -272,8 +272,9 @@ turned off. Full reference: [`infra/cloudflare/README.md`](../infra/cloudflare/R
    cd infra/cloudflare
    cp terraform.tfvars.example terraform.tfvars   # account id, workers.dev subdomain, database settings
    export CLOUDFLARE_API_TOKEN=...
-   terraform init
-   terraform apply
+   terraform init                    # uses the committed provider lock file
+   terraform plan -out=moot.tfplan   # review it; try a non-production account or zone first
+   terraform apply moot.tfplan
    curl -fsS "$(terraform output -raw public_base_url)/readyz"   # {"ok":true}
    ```
 
@@ -294,10 +295,13 @@ turned off. Full reference: [`infra/cloudflare/README.md`](../infra/cloudflare/R
 
 - `custom_domain`: Cloudflare creates the DNS record and certificate for a hostname on your zone.
 - `rate_limit_enabled`: an edge rate-limiting rule for `/mcp`, `/v1/*` and `/oauth/*` on the custom domain.
-  Do not block Anthropic's or OpenAI's published egress ranges.
+  It needs `workers_dev_enabled = false`, because requests to the workers.dev URL skip zone rules. Do not
+  block Anthropic's or OpenAI's published egress ranges.
 - `email_relay_enabled`: an Email Routing rule and a small Email Worker (`apps/email-relay`) that forwards
   agent replies (for example Dot's email replies) to `/ingest/email/<id>` in the signed `json_hmac` format.
-  It works for either deployment, so an Azure Moot can use Cloudflare Email Routing too.
+  It works for either deployment, so an Azure Moot can use Cloudflare Email Routing too. It trusts only the
+  first `Authentication-Results` field, and only when Cloudflare wrote it, and rejects mail unless SPF, DKIM
+  and DMARC pass. Off by default; test it in a non-production zone before relying on it.
 
 **How it differs from Azure**
 

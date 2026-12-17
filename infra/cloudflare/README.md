@@ -71,8 +71,10 @@ cd infra/cloudflare
 cp terraform.tfvars.example terraform.tfvars   # fill in account id, subdomain, database
 export CLOUDFLARE_API_TOKEN=...
 
-terraform init
-terraform apply
+terraform init                 # uses the committed .terraform.lock.hcl
+terraform validate
+terraform plan -out=moot.tfplan
+terraform apply moot.tfplan
 
 curl -fsS "$(terraform output -raw public_base_url)/readyz"    # {"ok":true}
 terraform output mcp_url
@@ -113,12 +115,16 @@ Logs: dashboard > Workers & Pages > `moot` > Logs (Workers Logs is on by default
 
 Set `custom_domain` (e.g. `moot.example.com`) and `zone_id` (a zone in the same account). The custom domain
 becomes `PUBLIC_BASE_URL`, which is also the OAuth issuer: OAuth clients registered against the workers.dev
-URL must reconnect after the switch. Set `workers_dev_enabled = false` to serve only the custom domain.
+URL must reconnect after the switch. Set `workers_dev_enabled = false` to serve only the custom domain (required
+when `rate_limit_enabled` is on).
 
 ## Rate limiting (optional)
 
 `rate_limit_enabled = true` adds a zone rate-limiting rule (phase `http_ratelimit`) on `custom_domain` for
 `/mcp`, `/v1/*` and `/oauth/*`, counted per client IP and Cloudflare data center. Notes:
+
+- It needs `workers_dev_enabled = false` (Terraform rejects the combination otherwise). Zone rules only see
+  traffic sent to `custom_domain`; requests to the `workers.dev` URL would skip them.
 
 - Claude (Anthropic) and ChatGPT (OpenAI) call Moot from shared egress ranges, so a per-IP limit can block
   them. **Put Anthropic's and OpenAI's published egress IP ranges in `rate_limit_exempt_cidrs`** (both
@@ -132,13 +138,20 @@ URL must reconnect after the switch. Set `workers_dev_enabled = false` to serve 
 
 ## Email relay (optional): "Dot replies by email"
 
-`apps/email-relay` is an Email Worker. Email Routing hands it the mail sent to one address; it reads the SPF and
-DKIM verdicts that Cloudflare's MX recorded (the top-most `Authentication-Results` /
-`ARC-Authentication-Results` header from `mx.cloudflare.net`, above the second `Received` line, so results
-written by the sender are ignored), parses the message and posts it to Moot's `/ingest/email/<id>` in the
-`json_hmac` format with an `X-Moot-Signature` header. Moot then checks the sender, SPF, DKIM alignment and the
-address again (`contracts/ingest.md`). The relay can sit in front of either deployment: set
-`moot_ingest_base_url` to the Azure URL to use it for the Azure one.
+`apps/email-relay` is an Email Worker. Email Routing hands it the mail sent to one address. Following
+[Cloudflare's guidance](https://developers.cloudflare.com/email-service/api/route-emails/email-handler/), it reads
+the SPF, DKIM and DMARC results only from the **first** `Authentication-Results` field of the raw message, and
+only when that field's authserv-id is `mx.cloudflare.net` (and it sits above the second `Received` field). If that
+field is missing, does not parse or names anyone else, the results are treated as unavailable: later fields and
+`ARC-Authentication-Results` are never read. The relay rejects the mail at SMTP time unless the results are
+available, SPF (MAIL FROM) and DMARC pass and at least one DKIM signature passes. Only then does it post the
+message to Moot's `/ingest/email/<id>` in the `json_hmac` format with an `X-Moot-Signature` header, and Moot
+checks the sender, SPF, DKIM alignment and the address again (`contracts/ingest.md`). The relay can sit in front
+of either deployment: set `moot_ingest_base_url` to the Azure URL to use it for the Azure one.
+
+It is off by default (`email_relay_enabled = false`) and has only been exercised locally (`wrangler dev` with
+`apps/worker/scripts/run-local.sh`, `EMAIL_RELAY=1`). Before relying on it, send a real message through Email
+Routing in a non-production zone and check the Worker log line (`relayed to moot`, or the rejection reason).
 
 1. Turn on Email Routing for the zone that will receive the mail (dashboard > Email > Email Routing), or set
    `email_routing_manage_zone = true` (destroying that setting turns Email Routing off for the whole zone).
@@ -150,8 +163,8 @@ address again (`contracts/ingest.md`). The relay can sit in front of either depl
 3. Set `email_relay_enabled = true`, `email_relay_address` (= `moot_address`), `email_ingest_source_id`,
    `email_ingest_secret` and optionally `email_relay_allowed_from`, then `terraform apply` again.
 
-Mail that Moot refuses (wrong sender, failed SPF/DKIM) is rejected at SMTP time; a Moot outage makes the relay
-fail the delivery so the sending server retries.
+Mail that the relay or Moot refuses (missing or failing authentication results, wrong sender) is rejected at SMTP
+time; a Moot outage makes the relay fail the delivery so the sending server retries.
 
 ## How Workers differs from the Azure deployment
 
@@ -198,15 +211,17 @@ was true, destroy also turns Email Routing off for that zone.
 
 ## Validation
 
-This configuration was not applied against a live account. Offline checks performed:
+This configuration has not been applied against a live account yet. What is checked:
 
-- `terraform fmt -check -recursive`.
-- Attribute names, nesting and required attributes of every `cloudflare_*` resource were checked against the
-  provider schema shipped in `@cdktf/provider-cloudflare` 13.9.1 (generated from cloudflare/cloudflare 5.14.0),
-  because the provider binary could not be downloaded in the build environment.
-- Variables, validations and all derived values (database URL parsing, `PUBLIC_BASE_URL`, the binding list,
-  the rate-limit expression, the ingest URL) were evaluated with `terraform plan`/`apply` on a copy of the
+- CI (`.github/workflows/ci.yml`) runs `terraform fmt -check -recursive`, `terraform init -lockfile=readonly`
+  against the committed `.terraform.lock.hcl` (cloudflare/cloudflare 5.14.0, hashicorp/random) and
+  `terraform validate` with the real provider on every push.
+- Variables, validations and derived values (database URL parsing, `PUBLIC_BASE_URL`, the binding list, the
+  rate-limit expression, the ingest URL) were evaluated with `terraform plan`/`apply` on a copy of the
   configuration without the Cloudflare resources.
 
-No `.terraform.lock.hcl` is committed for the same reason; `terraform init` creates it. Run
-`terraform validate` and review `terraform plan` before the first apply.
+Before the first real deploy, apply it to a non-production account or zone and review that `terraform plan`
+first. To move to a newer provider, change the version constraint in `versions.tf` and
+`modules/email-relay/versions.tf`, run `terraform init -upgrade` and
+`terraform providers lock -platform=linux_amd64 -platform=linux_arm64 -platform=darwin_amd64 -platform=darwin_arm64 -platform=windows_amd64`,
+and commit the updated lock file after reviewing the diff.

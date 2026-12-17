@@ -5,6 +5,8 @@ import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import type { Db, Queryable, QueryResult } from '@moot/shared';
 
+export * from './roles.js';
+
 // bigint (int8) columns come back as JS numbers. Moot's seq values stay far below 2^53.
 pg.types.setTypeParser(20, (v: string) => Number(v));
 

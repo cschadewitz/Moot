@@ -1,5 +1,5 @@
-# Moot, locally: PostgreSQL, the Moot api and dispatcher (one image, two roles), a one-shot seed job
-# and three demo agents. See examples/demo/README.md.
+# Moot, locally: PostgreSQL, a one-shot migrate job, the Moot api and dispatcher (one image, two roles,
+# each with its own database role), a one-shot seed job and three demo agents. See examples/demo/README.md.
 #
 #   docker compose -f deploy/docker-compose.yml up --build      # optional first: cp deploy/.env.example deploy/.env
 #   examples/demo/run-demo.sh                                    # in another terminal: the round trip
@@ -55,6 +55,25 @@ services:
       retries: 30
     restart: unless-stopped
 
+  # One-shot, like the migration job in Azure: creates the database roles (as the admin), applies the
+  # migrations (as moot_migrator) and grants the app roles row access. The apps never migrate.
+  migrate:
+    build: *moot-build
+    image: moot:local
+    env_file: *env-files
+    entrypoint:
+      - /bin/sh
+      - -c
+      - >-
+        DATABASE_URL="$$MOOT_DB_MIGRATOR_URL"
+        MOOT_DB_RUNTIME_URL_API="$$MOOT_DB_API_URL"
+        MOOT_DB_RUNTIME_URL_DISPATCHER="$$MOOT_DB_DISPATCHER_URL"
+        exec node apps/server/dist/migrate-job.js
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
   moot-api:
     build: *moot-build
     image: moot:local
@@ -62,13 +81,15 @@ services:
     environment:
       <<: *moot-environment
       MOOT_ROLE: api
-      MOOT_MIGRATE_ON_START: "true"
+      MOOT_MIGRATE_ON_START: "false"
+    # Runs as the moot_api role (row access only).
+    entrypoint: ["/bin/sh", "-c", "DATABASE_URL=\"$$MOOT_DB_API_URL\" exec node apps/server/dist/main.js"]
     ports:
       - "127.0.0.1:${MOOT_HTTP_PORT:-8080}:8080"
     depends_on:
-      postgres:
-        condition: service_healthy
-    # Healthy = the process serves /healthz, which main.js only starts after migrations ran.
+      migrate:
+        condition: service_completed_successfully
+    # Healthy = the process serves /healthz, which main.js only starts once no migration is pending.
     healthcheck:
       test: ["CMD-SHELL", "wget -q -T 4 -O /dev/null http://127.0.0.1:8080/healthz || exit 1"]
       interval: 5s
@@ -85,7 +106,11 @@ services:
       <<: *moot-environment
       MOOT_ROLE: dispatcher
       MOOT_MIGRATE_ON_START: "false"
+    # Runs as the moot_dispatcher role (row access only).
+    entrypoint: ["/bin/sh", "-c", "DATABASE_URL=\"$$MOOT_DB_DISPATCHER_URL\" exec node apps/server/dist/main.js"]
     depends_on:
+      migrate:
+        condition: service_completed_successfully
       moot-api:
         condition: service_healthy
     healthcheck:

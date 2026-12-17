@@ -69,6 +69,12 @@ function int(env: NodeJS.ProcessEnv, name: string, dflt: number): number {
   return n;
 }
 
+function randomSecret(): string {
+  const bytes = new Uint8Array(32);
+  globalThis.crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): MootConfig {
   const role = (env.MOOT_ROLE ?? 'all') as ProcessRole;
   if (!['all', 'api', 'dispatcher'].includes(role)) throw new Error('MOOT_ROLE must be all, api or dispatcher');
@@ -76,6 +82,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): MootConfig {
   const ghSecret = opt(env, 'MOOT_GITHUB_CLIENT_SECRET');
   const ghLogin = opt(env, 'MOOT_OWNER_GITHUB_LOGIN');
   const publicBaseUrl = req(env, 'PUBLIC_BASE_URL').replace(/\/+$/, '');
+  // The session secret signs owner sign-in cookies, which only the api serves. A dispatcher-only process may run
+  // without it (least privilege); it then gets a random per-process value that nothing outside it ever sees.
+  const sessionSecret = role === 'dispatcher' ? (opt(env, 'MOOT_SESSION_SECRET') ?? randomSecret()) : req(env, 'MOOT_SESSION_SECRET');
   return {
     databaseUrl: req(env, 'DATABASE_URL'),
     publicBaseUrl,
@@ -85,8 +94,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): MootConfig {
     encryptionKey: req(env, 'MOOT_ENCRYPTION_KEY'),
     adminToken: opt(env, 'MOOT_ADMIN_TOKEN'),
     ownerSecret: opt(env, 'MOOT_OWNER_SECRET'),
-    sessionSecret: req(env, 'MOOT_SESSION_SECRET'),
-    ipHashSalt: opt(env, 'MOOT_IP_HASH_SALT') ?? req(env, 'MOOT_SESSION_SECRET'),
+    sessionSecret,
+    ipHashSalt: opt(env, 'MOOT_IP_HASH_SALT') ?? sessionSecret,
     github: ghId && ghSecret && ghLogin ? { clientId: ghId, clientSecret: ghSecret, allowedLogin: ghLogin } : null,
     notifyAgentId: opt(env, 'MOOT_NOTIFY_AGENT'),
     retention: { bodyDays: int(env, 'MOOT_RETENTION_BODY_DAYS', 30), auditDays: int(env, 'MOOT_RETENTION_AUDIT_DAYS', 180) },

@@ -212,6 +212,12 @@ async function emailRelayPhase(sfx) {
     const after = await http('GET', '/v1/messages', { token: caseyToken });
     const leaked = after.json?.messages?.some((m) => m.body === 'forged');
     check('email relay: SPF fail from Cloudflare is rejected (forged pass below is ignored)', !!forged.rejectReason && !leaked, `reject=${forged.rejectReason}`);
+
+    // The first Authentication-Results field is not Cloudflare's: results are unavailable, so the relay rejects
+    // the mail itself, even though a Cloudflare-looking pass follows.
+    const foreign = await deliver(testMail({ topAuth: 'mx.example.org; spf=pass smtp.mailfrom=dot@example.com; dkim=pass header.d=example.com; dmarc=pass', subject: 'Foreign', body: 'foreign', id: `foreign-${sfx}` }));
+    const after2 = await http('GET', '/v1/messages', { token: caseyToken });
+    check('email relay: mail without Cloudflare results first is rejected', !!foreign.rejectReason && !after2.json?.messages?.some((m) => m.body === 'foreign'), `reject=${foreign.rejectReason}`);
   } finally {
     try {
       process.kill(-relay.pid, 'SIGTERM');

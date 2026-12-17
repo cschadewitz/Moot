@@ -12,11 +12,17 @@ export interface HeaderField {
 }
 
 export interface AuthVerdict {
-  /** SPF result from the trusted header ("pass", "fail", ...), or null when there is none. */
+  /**
+   * True only when the first Authentication-Results field of the message is Cloudflare's (authserv-id
+   * mx.cloudflare.net) and parses. When false every other field is empty and the relay rejects the mail.
+   */
+  available: boolean;
+  /** SPF result for the MAIL FROM identity ("pass", "fail", ...), or null when there is none. */
   spf: string | null;
+  /** One entry per DKIM signature. */
   dkim: Array<{ domain: string; result: string }>;
-  /** Which header the verdict came from (for logs), or null. */
-  source: string | null;
+  /** DMARC result ("pass", "fail", ...), or null when there is none. */
+  dmarc: string | null;
 }
 
 export interface JsonHmacEmail {
@@ -47,19 +53,16 @@ interface ParsedAuthResults {
   results: Array<{ method: string; result: string; props: Record<string, string> }>;
 }
 
-/** Parse one Authentication-Results (RFC 8601) or ARC-Authentication-Results (RFC 8617, leading i=N) value. */
-export function parseAuthResults(value: string, arc = false): ParsedAuthResults | null {
+/** Parse one Authentication-Results (RFC 8601) value. Returns null when it has no authserv-id. */
+export function parseAuthResults(value: string): ParsedAuthResults | null {
   const parts = stripComments(value)
     .split(';')
     .map((p) => p.trim())
     .filter((p) => p.length > 0);
-  if (arc) {
-    if (!/^i=\d+$/i.test(parts[0] ?? '')) return null;
-    parts.shift();
-  }
   const id = parts.shift();
   if (!id) return null;
   const authservId = id.split(/\s+/)[0]!.toLowerCase();
+  if (!/^[a-z0-9_.-]+$/.test(authservId)) return null;
   const results: ParsedAuthResults['results'] = [];
   for (const part of parts) {
     const tokens = part.split(/\s+/);
@@ -75,38 +78,86 @@ export function parseAuthResults(value: string, arc = false): ParsedAuthResults 
   return { authservId, results };
 }
 
+/** Bytes of the header block read at most (Email Routing's own fields are at the top). */
+const MAX_HEADER_BYTES = 256 * 1024;
+
 /**
- * SPF and DKIM verdicts recorded by Cloudflare's MX.
- *
- * Trust rule: use the topmost Authentication-Results or ARC-Authentication-Results header whose authserv-id is
- * the trusted one, and only if it sits above the second Received header. Cloudflare adds its results when it
- * receives the mail, at the top of the header block; anything the sender wrote sits below the Received line its
- * own outbound server added, so a forged "mx.cloudflare.net; spf=pass" from the sender is never read. When no
- * trusted header is found the verdict is empty and Moot rejects the mail (spf_fail).
+ * The message's header fields in order, one entry per field, read straight from the raw MIME. Unlike
+ * `message.headers` (a Headers object, which joins repeated fields into one string) this keeps each
+ * Authentication-Results field separate, so the first one can be told apart from the rest.
  */
-export function extractAuthVerdict(headers: readonly HeaderField[], authservId: string = CLOUDFLARE_AUTHSERV_ID): AuthVerdict {
-  const trusted = authservId.toLowerCase();
+export function readHeaderFields(raw: Uint8Array): HeaderField[] {
+  const head = new TextDecoder().decode(raw.subarray(0, Math.min(raw.length, MAX_HEADER_BYTES)));
+  const endMatch = /\r?\n\r?\n/.exec(head);
+  const block = endMatch ? head.slice(0, endMatch.index) : head;
+  const fields: HeaderField[] = [];
+  for (const line of block.split(/\r?\n/)) {
+    if (/^[ \t]/.test(line)) {
+      // Folded continuation of the previous field.
+      const last = fields[fields.length - 1];
+      if (last) last.value += ' ' + line.trim();
+      continue;
+    }
+    const colon = line.indexOf(':');
+    if (colon <= 0) continue;
+    fields.push({ key: line.slice(0, colon).trim().toLowerCase(), value: line.slice(colon + 1).trim() });
+  }
+  return fields;
+}
+
+function unavailable(): AuthVerdict {
+  return { available: false, spf: null, dkim: [], dmarc: null };
+}
+
+/**
+ * SPF, DKIM and DMARC results recorded by Cloudflare's MX, following Cloudflare's Email Workers guidance:
+ * read only the first Authentication-Results field of the raw message and use it only when its authserv-id is
+ * mx.cloudflare.net. If that field is missing, does not parse, names another authserv-id, or sits below the
+ * second Received field, the results are unavailable and later fields are never searched. ARC fields are not
+ * read. The caller rejects mail whose results are unavailable.
+ */
+export function extractAuthVerdict(fields: readonly HeaderField[]): AuthVerdict {
   let received = 0;
-  for (const h of headers) {
-    if (h.key === 'received') {
+  let first: HeaderField | undefined;
+  for (const f of fields) {
+    if (f.key === 'received') {
       received++;
       if (received >= 2) break;
       continue;
     }
-    const arc = h.key === 'arc-authentication-results';
-    if (h.key !== 'authentication-results' && !arc) continue;
-    const parsed = parseAuthResults(h.value, arc);
-    if (!parsed || parsed.authservId !== trusted) continue;
-    const spf = parsed.results.find((r) => r.method === 'spf')?.result ?? null;
-    const dkim: AuthVerdict['dkim'] = [];
-    for (const r of parsed.results) {
-      if (r.method !== 'dkim') continue;
-      const domain = r.props['header.d'] ?? r.props['header.i']?.replace(/^.*@/, '');
-      if (domain) dkim.push({ domain: domain.toLowerCase(), result: r.result });
+    if (f.key === 'authentication-results') {
+      first = f;
+      break;
     }
-    return { spf, dkim, source: h.key };
   }
-  return { spf: null, dkim: [], source: null };
+  if (!first) return unavailable();
+  const parsed = parseAuthResults(first.value);
+  if (!parsed || parsed.authservId !== CLOUDFLARE_AUTHSERV_ID) return unavailable();
+
+  // SPF can be reported for both HELO and MAIL FROM; only the MAIL FROM result counts.
+  const spfResults = parsed.results.filter((r) => r.method === 'spf');
+  const spf = (spfResults.find((r) => r.props['smtp.mailfrom'] !== undefined) ?? spfResults.find((r) => r.props['smtp.helo'] === undefined))?.result ?? null;
+  const dkim: AuthVerdict['dkim'] = [];
+  for (const r of parsed.results) {
+    if (r.method !== 'dkim') continue;
+    const domain = r.props['header.d'] ?? r.props['header.i']?.replace(/^.*@/, '');
+    if (domain) dkim.push({ domain: domain.toLowerCase(), result: r.result });
+  }
+  const dmarc = parsed.results.find((r) => r.method === 'dmarc')?.result ?? null;
+  return { available: true, spf, dkim, dmarc };
+}
+
+/**
+ * The relay's own gate, applied before anything is sent to Moot: Cloudflare's results must be available, SPF
+ * (MAIL FROM) and DMARC must pass and at least one DKIM signature must pass. Moot repeats the SPF and DKIM
+ * alignment checks against the source's allowed sender. Returns a reason when the mail must be rejected.
+ */
+export function authFailure(auth: AuthVerdict): string | null {
+  if (!auth.available) return 'auth_results_unavailable';
+  if (auth.spf !== 'pass') return 'spf_not_pass';
+  if (auth.dmarc !== 'pass') return 'dmarc_not_pass';
+  if (!auth.dkim.some((d) => d.result === 'pass')) return 'dkim_not_pass';
+  return null;
 }
 
 /** Very small HTML to text fallback for mail without a text/plain part. */

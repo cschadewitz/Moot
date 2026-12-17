@@ -1,20 +1,20 @@
 /**
  * Moot email relay: a Cloudflare Email Worker.
  *
- * Email Routing hands it mail sent to the Moot address (e.g. Dot's replies). It reads the SPF and DKIM verdicts
- * Cloudflare's MX recorded, parses the message, and posts it to Moot's `/ingest/email/<sourceId>` in the json_hmac
- * format with an `X-Moot-Signature` header (contracts/ingest.md). Moot then checks the sender, SPF, DKIM alignment
- * and the Moot address again, and posts the text as the source's agent. Works in front of either deployment
- * (Cloudflare or Azure).
+ * Email Routing hands it mail sent to the Moot address (e.g. Dot's replies). It reads the SPF, DKIM and DMARC
+ * results from the first Authentication-Results field of the raw message, which must be Cloudflare's
+ * (mx.cloudflare.net), and rejects the mail unless they are available and pass. It then parses the message and
+ * posts it to Moot's `/ingest/email/<sourceId>` in the json_hmac format with an `X-Moot-Signature` header
+ * (contracts/ingest.md). Moot checks the sender, SPF, DKIM alignment and the Moot address again, and posts the
+ * text as the source's agent. Works in front of either deployment (Cloudflare or Azure).
  *
  * Bindings:
  *   MOOT_INGEST_URL     https://<moot>/ingest/email/<ing_...> (plain text)
  *   MOOT_INGEST_SECRET  the ingest source's HMAC secret (secret)
  *   MOOT_ALLOWED_FROM   optional: reject mail from any other From address before calling Moot
- *   MOOT_AUTHSERV_ID    optional: authserv-id whose results are trusted (default mx.cloudflare.net)
  */
 import PostalMime from 'postal-mime';
-import { buildPayload, CLOUDFLARE_AUTHSERV_ID, extractAuthVerdict, signatureHeader } from './relay.js';
+import { authFailure, buildPayload, extractAuthVerdict, readHeaderFields, signatureHeader } from './relay.js';
 
 /** The parts of Cloudflare's ForwardableEmailMessage the relay uses. */
 interface EmailMessage {
@@ -29,7 +29,6 @@ interface Env {
   MOOT_INGEST_URL?: string;
   MOOT_INGEST_SECRET?: string;
   MOOT_ALLOWED_FROM?: string;
-  MOOT_AUTHSERV_ID?: string;
 }
 
 /** Larger mail is refused (agent replies are short; Moot keeps at most 16 KiB of text per message by default). */
@@ -53,12 +52,21 @@ export default {
       return;
     }
     const raw = new Uint8Array(await new Response(message.raw).arrayBuffer());
+    // Authentication results come from the raw header fields, in order (never from a parser's merged headers).
+    const auth = extractAuthVerdict(readHeaderFields(raw));
+    const authFields = { spf: auth.spf, dmarc: auth.dmarc, dkim: auth.dkim.map((d) => `${d.domain}=${d.result}`) };
+    const failure = authFailure(auth);
+    if (failure) {
+      log('warn', 'sender authentication failed', { reason: failure, ...authFields });
+      message.setReject('Sender authentication failed');
+      return;
+    }
+
     const mail = await PostalMime.parse(raw);
-    const auth = extractAuthVerdict(mail.headers, env.MOOT_AUTHSERV_ID || CLOUDFLARE_AUTHSERV_ID);
     const payload = buildPayload(mail, { from: message.from, to: message.to }, auth);
 
     if (env.MOOT_ALLOWED_FROM && payload.from.toLowerCase() !== env.MOOT_ALLOWED_FROM.toLowerCase()) {
-      log('warn', 'sender not allowed', { spf: auth.spf });
+      log('warn', 'sender not allowed', authFields);
       message.setReject('Sender not allowed');
       return;
     }
@@ -69,7 +77,7 @@ export default {
       headers: { 'content-type': 'application/json', 'x-moot-signature': await signatureHeader(env.MOOT_INGEST_SECRET, body) },
       body
     });
-    const fields = { status: res.status, spf: auth.spf, dkim: auth.dkim.map((d) => `${d.domain}=${d.result}`), auth_header: auth.source };
+    const fields = { status: res.status, ...authFields };
     if (res.ok) {
       log('info', 'relayed to moot', fields);
       return;

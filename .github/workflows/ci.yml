@@ -135,5 +135,7 @@ jobs:
       - name: Require a committed lock file
         if: steps.init.outputs.missing_lock == 'true'
         run: |
+          echo "Generated lock file (provider versions and checksums, nothing secret):"
+          cat "${{ matrix.dir }}/.terraform.lock.hcl"
           echo "::error file=${{ matrix.dir }}/.terraform.lock.hcl::No provider lock file is committed. Review and commit the terraform-lock-${{ matrix.name }} artifact."
           exit 1

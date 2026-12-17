@@ -1,0 +1,139 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Build, typecheck and test
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: moot
+          POSTGRES_PASSWORD: moot
+          POSTGRES_DB: moot
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U moot"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      MOOT_TEST_DATABASE_URL: postgres://moot:moot@127.0.0.1:5432/moot
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: Build
+        run: npm run build
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Unit and integration tests
+        run: npm test
+
+      - name: Demo agent tests
+        run: node --test examples/demo/test/
+
+      - name: Worker smoke test (workerd)
+        env:
+          PG_ADMIN_URL: postgres://moot:moot@127.0.0.1:5432/moot
+        run: SKIP_BUILD=1 EMAIL_RELAY=1 apps/worker/scripts/run-local.sh
+
+  image:
+    name: Container image builds
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Build the image
+        run: docker build --platform linux/amd64 -f deploy/docker/Dockerfile -t moot:ci .
+
+  terraform:
+    name: Terraform (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Azure
+            dir: infra/terraform
+            offline_tests: true
+          - name: Cloudflare
+            dir: infra/cloudflare
+            offline_tests: false
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: "~1.17"
+          terraform_wrapper: false
+
+      - name: Format
+        run: terraform -chdir="${{ matrix.dir }}" fmt -check -recursive -diff
+
+      # Real provider downloads, verified against the committed lock file. A configuration without a lock
+      # file fails here after uploading one for review: commit it to pin the exact provider builds.
+      - name: Init with the real providers
+        id: init
+        run: |
+          if [ -f "${{ matrix.dir }}/.terraform.lock.hcl" ]; then
+            terraform -chdir="${{ matrix.dir }}" init -backend=false -input=false -lockfile=readonly
+          else
+            terraform -chdir="${{ matrix.dir }}" init -backend=false -input=false
+            terraform -chdir="${{ matrix.dir }}" providers lock \
+              -platform=linux_amd64 -platform=linux_arm64 -platform=darwin_amd64 -platform=darwin_arm64 -platform=windows_amd64
+            echo "missing_lock=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Upload the generated lock file
+        if: steps.init.outputs.missing_lock == 'true'
+        uses: actions/upload-artifact@v6
+        with:
+          name: terraform-lock-${{ matrix.name }}
+          path: ${{ matrix.dir }}/.terraform.lock.hcl
+          include-hidden-files: true
+
+      - name: Validate
+        run: terraform -chdir="${{ matrix.dir }}" validate
+
+      - name: Offline tests (mocked providers)
+        if: matrix.offline_tests
+        run: terraform -chdir="${{ matrix.dir }}" test
+
+      - name: Require a committed lock file
+        if: steps.init.outputs.missing_lock == 'true'
+        run: |
+          echo "::error file=${{ matrix.dir }}/.terraform.lock.hcl::No provider lock file is committed. Review and commit the terraform-lock-${{ matrix.name }} artifact."
+          exit 1

@@ -5,8 +5,9 @@ terraform {
   required_providers {
     cloudflare = {
       source = "cloudflare/cloudflare"
-      # Written against the 5.14 schema (attribute names checked offline, see README.md "Validation").
-      version = "~> 5.14"
+      # Written against the 5.14 schema. Patch releases only; the exact build is pinned in .terraform.lock.hcl,
+      # which CI verifies with a real `terraform init` and `validate` (.github/workflows/ci.yml).
+      version = "~> 5.14.0"
     }
     random = {
       source  = "hashicorp/random"

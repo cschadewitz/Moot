@@ -59,6 +59,18 @@ export function buildApp(deps: { db: Db; config: MootConfig; logger: Logger; fet
   });
 
   const app = new Hono();
+  if (config.frontDoorId) {
+    // Behind Azure Front Door: serve only requests that came through our own profile. The platform's probes
+    // call /healthz and /readyz directly.
+    const expected = config.frontDoorId;
+    app.use('*', async (c, next) => {
+      if (c.req.path === '/healthz' || c.req.path === '/readyz') return next();
+      if ((c.req.header('x-azure-fdid') ?? '').trim().toLowerCase() !== expected) {
+        return c.json({ error: { code: 'forbidden', message: 'Forbidden' } }, 403);
+      }
+      return next();
+    });
+  }
   app.get('/', (c) => c.json({ name: 'moot', version: VERSION, mcp: `${config.publicBaseUrl}/mcp` }));
   app.get('/healthz', (c) => c.json({ ok: true }));
   app.get('/readyz', async (c) => {

@@ -35,6 +35,12 @@ export interface MootConfig {
    * MOOT_PROXY_HOPS says otherwise (2 behind Front Door + Container Apps). Pass straight to resolveClientIp.
    */
   trustProxy: false | number;
+  /**
+   * Azure Front Door profile ID (its X-Azure-FDID header value). When set, the api answers 403 to every request
+   * except /healthz and /readyz that does not carry this exact header, so only traffic through that profile is
+   * served. Pair it with an origin IP restriction (infra/terraform does both).
+   */
+  frontDoorId: string | null;
   /** Dev only: allow callbacks/wake URLs that resolve to private addresses. */
   allowPrivateCallbacks: boolean;
   /** Dev only: allow http:// callback and wake URLs. */
@@ -75,6 +81,13 @@ function randomSecret(): string {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+function frontDoorId(env: NodeJS.ProcessEnv): string | null {
+  const v = opt(env, 'MOOT_FRONT_DOOR_ID');
+  if (v === null) return null;
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v)) throw new Error('MOOT_FRONT_DOOR_ID must be a GUID');
+  return v.toLowerCase();
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): MootConfig {
   const role = (env.MOOT_ROLE ?? 'all') as ProcessRole;
   if (!['all', 'api', 'dispatcher'].includes(role)) throw new Error('MOOT_ROLE must be all, api or dispatcher');
@@ -100,6 +113,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): MootConfig {
     notifyAgentId: opt(env, 'MOOT_NOTIFY_AGENT'),
     retention: { bodyDays: int(env, 'MOOT_RETENTION_BODY_DAYS', 30), auditDays: int(env, 'MOOT_RETENTION_AUDIT_DAYS', 180) },
     trustProxy: bool(env, 'MOOT_TRUST_PROXY', false) ? Math.max(1, int(env, 'MOOT_PROXY_HOPS', 1)) : false,
+    frontDoorId: frontDoorId(env),
     allowPrivateCallbacks: bool(env, 'MOOT_ALLOW_PRIVATE_CALLBACKS', false),
     allowHttpCallbacks: bool(env, 'MOOT_ALLOW_HTTP_CALLBACKS', false),
     migrateOnStart: bool(env, 'MOOT_MIGRATE_ON_START', true),
@@ -125,6 +139,7 @@ export function testConfig(overrides: Partial<MootConfig> = {}): MootConfig {
     notifyAgentId: null,
     retention: { bodyDays: 30, auditDays: 180 },
     trustProxy: false,
+    frontDoorId: null,
     allowPrivateCallbacks: true,
     allowHttpCallbacks: true,
     migrateOnStart: true,

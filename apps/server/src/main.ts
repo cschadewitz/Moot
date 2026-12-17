@@ -7,22 +7,32 @@ async function main(): Promise<void> {
   const config = loadConfig();
   const logger = createLogger(config.logLevel, { service: 'moot', role: config.role });
   const db = createDb(config.databaseUrl);
+  const runHttpApi = config.role === 'all' || config.role === 'api';
+  const runDispatcher = config.role === 'all' || config.role === 'dispatcher';
+
+  // Listen at once, so liveness probes pass while the schema is not ready yet: /healthz answers 200, everything
+  // else (including /readyz) 503 until migrations are in place. Then the full app takes over.
+  let handler: (req: Request) => Response | Promise<Response> = (req) =>
+    new URL(req.url).pathname === '/healthz'
+      ? Response.json({ ok: true, starting: true })
+      : Response.json({ error: { code: 'starting', message: 'Waiting for database migrations' } }, { status: 503 });
+  const server = serve({ fetch: (req) => handler(req), port: config.port }, (info) => {
+    logger.info('listening', { port: info.port, version: VERSION, api: runHttpApi, dispatcher: runDispatcher });
+  });
 
   if (config.migrateOnStart) {
     const applied = await migrate(db);
     if (applied.length) logger.info('migrations applied', { applied });
   } else {
-    // The api role migrates; wait for it so a fresh deploy's dispatcher never runs on a missing schema.
+    // Another process applies migrations (the migration job, or the api role in older setups); wait for it so
+    // this process never runs on a missing or older schema. Unreachable databases are retried the same way.
     await waitForMigrations(db, { onWait: (pending) => logger.info('waiting for migrations', { pending: pending.length }) });
   }
 
   const { app, core, oauth, delivery } = buildApp({ db, config, logger });
-  const runHttpApi = config.role === 'all' || config.role === 'api';
-  const runDispatcher = config.role === 'all' || config.role === 'dispatcher';
-
-  const server = serve({ fetch: runHttpApi ? app.fetch : buildHealthApp(db).fetch, port: config.port }, (info) => {
-    logger.info('listening', { port: info.port, version: VERSION, api: runHttpApi, dispatcher: runDispatcher });
-  });
+  const ready = runHttpApi ? app : buildHealthApp(db);
+  handler = (req) => ready.fetch(req);
+  logger.info('ready', { version: VERSION });
 
   let maintenanceTimer: NodeJS.Timeout | undefined;
   if (runDispatcher) {

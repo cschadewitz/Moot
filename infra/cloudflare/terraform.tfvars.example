@@ -37,6 +37,7 @@ notify_agent = "grok"
 # Optional edge rate limit on custom_domain (keep provider egress ranges exempt; see README.md)
 # rate_limit_enabled      = true
 # rate_limit_exempt_cidrs = ["<Anthropic egress CIDR>", "<OpenAI egress CIDR>"]
+# rate_limit_match_host   = false # Free plan: path-only expression, no exempt ranges
 
 # Optional email relay (second apply, after creating the email ingest source)
 # email_relay_enabled      = true

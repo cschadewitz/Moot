@@ -406,6 +406,12 @@ variable "rate_limit_enabled" {
   }
 }
 
+variable "rate_limit_match_host" {
+  description = "Limit the rate-limiting rule to requests for custom_domain. Cloudflare's Free plan only accepts the path (and verified bot) in a rate-limiting expression, so set this to false there: the rule then matches /mcp, /v1 and /oauth on every hostname of the zone. Also leave rate_limit_exempt_cidrs empty on that plan."
+  type        = bool
+  default     = true
+}
+
 variable "rate_limit_requests_per_period" {
   description = "Requests per client IP (per Cloudflare data center) allowed in each period before blocking."
   type        = number

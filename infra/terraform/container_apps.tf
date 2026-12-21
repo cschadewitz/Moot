@@ -209,6 +209,7 @@ resource "azurerm_container_app" "api" {
   # the first revision starts.
   depends_on = [
     azurerm_container_app_job.migrate,
+    terraform_data.migrate,
     azurerm_role_assignment.acr_pull,
     azurerm_role_assignment.secret_reader,
   ]
@@ -295,6 +296,7 @@ resource "azurerm_container_app" "dispatcher" {
 
   depends_on = [
     azurerm_container_app_job.migrate,
+    terraform_data.migrate,
     azurerm_role_assignment.acr_pull,
     azurerm_role_assignment.secret_reader,
   ]
@@ -373,6 +375,30 @@ resource "azurerm_container_app_job" "migrate" {
     azurerm_role_assignment.acr_pull,
     azurerm_role_assignment.secret_reader,
   ]
+}
+
+# migrate_on_apply = true: `terraform apply` runs the job itself, after the job
+# has the new image and before either app is updated, and stops (leaving the
+# apps on their current revision) unless the migration succeeds with that exact
+# image. Runs again whenever the image or the job's secrets change. Needs the
+# Azure CLI, signed in, where Terraform runs (scripts/run-migration-job.sh).
+resource "terraform_data" "migrate" {
+  count = var.deploy_apps && var.migrate_on_apply ? 1 : 0
+
+  triggers_replace = {
+    job     = azurerm_container_app_job.migrate[0].id
+    image   = local.image
+    secrets = sha1(jsonencode(local.secret_env.migrate))
+  }
+
+  provisioner "local-exec" {
+    command = "bash ${path.module}/scripts/run-migration-job.sh"
+    environment = {
+      RESOURCE_GROUP = azurerm_resource_group.this.name
+      JOB_NAME       = azurerm_container_app_job.migrate[0].name
+      EXPECTED_IMAGE = local.image
+    }
+  }
 }
 
 ###############################################################################

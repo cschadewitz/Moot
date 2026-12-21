@@ -205,7 +205,7 @@ run "defaults" {
   }
 
   assert {
-    condition     = output.acr_build_command == "az acr build --registry acrmoot${var.name_suffix} --image moot:latest --file deploy/docker/Dockerfile ."
+    condition     = output.acr_build_command == "az acr build --registry acrmoot${var.name_suffix} --image moot:latest --build-arg MOOT_COMMIT=$(git rev-parse HEAD) --file deploy/docker/Dockerfile ."
     error_message = "acr_build_command is wrong."
   }
 
@@ -363,6 +363,11 @@ run "defaults" {
   assert {
     condition     = output.migrate_command == "az containerapp job start --resource-group rg-moot --name moot-migrate"
     error_message = "migrate_command is wrong."
+  }
+
+  assert {
+    condition     = length(terraform_data.migrate) == 0
+    error_message = "By default apply must not run the migration job itself."
   }
 
   # secrets
@@ -718,6 +723,34 @@ run "public_database_without_azure_services_warns" {
   }
 
   expect_failures = [check.public_database_reachable]
+}
+
+# command = plan: on apply the provisioner would call the Azure CLI.
+run "migrate_on_apply" {
+  command = plan
+
+  variables {
+    migrate_on_apply = true
+  }
+
+  assert {
+    condition     = length(terraform_data.migrate) == 1 && length(azurerm_container_app_job.migrate) == 1
+    error_message = "migrate_on_apply = true must run the migration job during apply."
+  }
+}
+
+run "migrate_on_apply_without_apps" {
+  command = plan
+
+  variables {
+    migrate_on_apply = true
+    deploy_apps      = false
+  }
+
+  assert {
+    condition     = length(terraform_data.migrate) == 0
+    error_message = "Without the apps there is no migration job to run."
+  }
 }
 
 run "custom_vnet_address_space" {

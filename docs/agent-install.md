@@ -260,7 +260,9 @@ done; echo "$STATUS"
 ```
 
 The job creates the database roles and applies the migrations; the apps report ready only after it has
-succeeded. It is idempotent: run it again after every update that changes the image.
+succeeded. It is idempotent: run it again after every update that changes the image. If the operator set
+`migrate_on_apply = true`, the apply runs the job itself before the apps (and fails if the job fails), so
+skip the job commands above.
 
 Idempotency: `terraform apply` can be re-run at any time; with nothing to do it reports
 `No changes.` Re-running B3 pushes the same tag again, which does not roll out a new revision (use a new

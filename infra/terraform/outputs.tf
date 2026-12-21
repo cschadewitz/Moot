@@ -91,7 +91,7 @@ output "image" {
 
 output "acr_build_command" {
   description = "Builds the image in the registry with ACR Tasks. Run from the repository root."
-  value       = "az acr build --registry ${azurerm_container_registry.this.name} --image moot:${var.image_tag} --file deploy/docker/Dockerfile ."
+  value       = "az acr build --registry ${azurerm_container_registry.this.name} --image moot:${var.image_tag} --build-arg MOOT_COMMIT=$(git rev-parse HEAD) --file deploy/docker/Dockerfile ."
 }
 
 output "admin_token_command" {

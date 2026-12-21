@@ -239,10 +239,14 @@ Front Door Standard adds about 35 (Premium with managed WAF rules about 330).
 ```sh
 TAG=$(git rev-parse --short HEAD)
 az acr build --registry "$(terraform -chdir=infra/terraform output -raw acr_name)" \
-  --image "moot:$TAG" --file deploy/docker/Dockerfile .
+  --image "moot:$TAG" --build-arg MOOT_COMMIT="$(git rev-parse HEAD)" --file deploy/docker/Dockerfile .
 terraform -chdir=infra/terraform apply -var image_tag="$TAG"
 eval "$(terraform -chdir=infra/terraform output -raw migrate_command)"   # then wait for it
 ```
+
+To have `terraform apply` run the migration itself, before the apps roll out, and stop if it fails, set
+`migrate_on_apply = true` (needs the Azure CLI where Terraform runs; see the Terraform README). `GET /` on
+the api reports the commit it was built from.
 
 ## 5. Deploy to Cloudflare
 

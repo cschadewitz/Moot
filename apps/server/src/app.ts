@@ -71,14 +71,15 @@ export function buildApp(deps: { db: Db; config: MootConfig; logger: Logger; fet
       return next();
     });
   }
-  app.get('/', (c) =>
-    c.json({ name: 'moot', version: VERSION, ...(config.buildCommit ? { commit: config.buildCommit } : {}), mcp: `${config.publicBaseUrl}/mcp` })
-  );
+  const commit = config.buildCommit ? { commit: config.buildCommit } : {};
+  app.get('/', (c) => c.json({ name: 'moot', version: VERSION, ...commit, mcp: `${config.publicBaseUrl}/mcp` }));
   app.get('/healthz', (c) => c.json({ ok: true }));
+  // The commit lets a deployment check that the revision answering is the new one, not the previous
+  // revision that keeps serving until the new one is ready.
   app.get('/readyz', async (c) => {
     try {
       await db.query('SELECT 1');
-      return c.json({ ok: true });
+      return c.json({ ok: true, ...commit });
     } catch {
       return c.json({ ok: false }, 503);
     }
@@ -97,11 +98,12 @@ export function buildApp(deps: { db: Db; config: MootConfig; logger: Logger; fet
 /** Health-only app for the dispatcher role. */
 export function buildHealthApp(db: Db, buildCommit: string | null = null): Hono {
   const app = new Hono();
-  app.get('/healthz', (c) => c.json({ ok: true, role: 'dispatcher', ...(buildCommit ? { commit: buildCommit } : {}) }));
+  const commit = buildCommit ? { commit: buildCommit } : {};
+  app.get('/healthz', (c) => c.json({ ok: true, role: 'dispatcher', ...commit }));
   app.get('/readyz', async (c) => {
     try {
       await db.query('SELECT 1');
-      return c.json({ ok: true });
+      return c.json({ ok: true, ...commit });
     } catch {
       return c.json({ ok: false }, 503);
     }

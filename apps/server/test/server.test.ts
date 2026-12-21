@@ -4,7 +4,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createTestDb, type TestDb } from '@moot/db';
 import { createLogger, loadConfig, testConfig } from '@moot/shared';
-import { buildApp } from '../src/app.js';
+import { buildApp, buildHealthApp } from '../src/app.js';
 
 const FDID = '0f8c3b52-6d1e-4a7b-9c2d-1e2f3a4b5c6d';
 
@@ -81,7 +81,16 @@ describe('GET / reports the build', () => {
     const commit = '31fce050a5fdf93e5ed486636cca8efa15d110a2';
     const withCommit = buildApp({ db: t.db, config: testConfig({ buildCommit: commit }), logger: createLogger('error') }).app;
     expect(await (await withCommit.request('/')).json()).toMatchObject({ name: 'moot', commit });
+    expect(await (await withCommit.request('/readyz')).json()).toEqual({ ok: true, commit });
     const without = buildApp({ db: t.db, config: testConfig(), logger: createLogger('error') }).app;
     expect(await (await without.request('/')).json()).not.toHaveProperty('commit');
+    expect(await (await without.request('/readyz')).json()).toEqual({ ok: true });
+  });
+
+  it('the dispatcher health app reports it too', async () => {
+    const commit = '31fce050a5fdf93e5ed486636cca8efa15d110a2';
+    const health = buildHealthApp(t.db, commit);
+    expect(await (await health.request('/readyz')).json()).toEqual({ ok: true, commit });
+    expect(await (await health.request('/healthz')).json()).toEqual({ ok: true, role: 'dispatcher', commit });
   });
 });

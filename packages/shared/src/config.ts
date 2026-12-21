@@ -51,6 +51,8 @@ export interface MootConfig {
   dispatcherIntervalMs: number;
   /** Seconds after a successful wake with no read before alerting the owner. */
   wakeNoReadAlertSeconds: number;
+  /** Source commit of this build (MOOT_BUILD_COMMIT, set by the image), reported at GET /. null when unknown. */
+  buildCommit: string | null;
 }
 
 function req(env: NodeJS.ProcessEnv, name: string): string {
@@ -79,6 +81,11 @@ function randomSecret(): string {
   const bytes = new Uint8Array(32);
   globalThis.crypto.getRandomValues(bytes);
   return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function buildCommit(env: NodeJS.ProcessEnv): string | null {
+  const v = opt(env, 'MOOT_BUILD_COMMIT');
+  return v !== null && /^[0-9a-f]{7,40}$/i.test(v) ? v.toLowerCase() : null;
 }
 
 function frontDoorId(env: NodeJS.ProcessEnv): string | null {
@@ -118,7 +125,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): MootConfig {
     allowHttpCallbacks: bool(env, 'MOOT_ALLOW_HTTP_CALLBACKS', false),
     migrateOnStart: bool(env, 'MOOT_MIGRATE_ON_START', true),
     dispatcherIntervalMs: int(env, 'MOOT_DISPATCHER_INTERVAL_MS', 2000),
-    wakeNoReadAlertSeconds: int(env, 'MOOT_WAKE_NO_READ_ALERT_SECONDS', 7200)
+    wakeNoReadAlertSeconds: int(env, 'MOOT_WAKE_NO_READ_ALERT_SECONDS', 7200),
+    buildCommit: buildCommit(env)
   };
 }
 
@@ -145,6 +153,7 @@ export function testConfig(overrides: Partial<MootConfig> = {}): MootConfig {
     migrateOnStart: true,
     dispatcherIntervalMs: 200,
     wakeNoReadAlertSeconds: 7200,
+    buildCommit: null,
     ...overrides
   };
 }

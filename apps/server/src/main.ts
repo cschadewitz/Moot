@@ -17,7 +17,7 @@ async function main(): Promise<void> {
       ? Response.json({ ok: true, starting: true })
       : Response.json({ error: { code: 'starting', message: 'Waiting for database migrations' } }, { status: 503 });
   const server = serve({ fetch: (req) => handler(req), port: config.port }, (info) => {
-    logger.info('listening', { port: info.port, version: VERSION, api: runHttpApi, dispatcher: runDispatcher });
+    logger.info('listening', { port: info.port, version: VERSION, commit: config.buildCommit, api: runHttpApi, dispatcher: runDispatcher });
   });
 
   if (config.migrateOnStart) {
@@ -30,13 +30,18 @@ async function main(): Promise<void> {
   }
 
   const { app, core, oauth, delivery } = buildApp({ db, config, logger });
-  const ready = runHttpApi ? app : buildHealthApp(db);
+  const ready = runHttpApi ? app : buildHealthApp(db, config.buildCommit);
   handler = (req) => ready.fetch(req);
-  logger.info('ready', { version: VERSION });
+  logger.info('ready', { version: VERSION, commit: config.buildCommit, api: runHttpApi, dispatcher: runDispatcher });
 
   let maintenanceTimer: NodeJS.Timeout | undefined;
   if (runDispatcher) {
     delivery.dispatcher.start();
+    // One audit row per dispatcher start, as a smoke signal a deployment can check through the admin API:
+    // the new dispatcher reached the database with its own role and is running this build.
+    core.audit
+      .record({ agentId: null, action: 'dispatcher.started', target: config.buildCommit ? `${VERSION}+${config.buildCommit}` : VERSION, ok: true })
+      .catch((err: unknown) => logger.error('could not record dispatcher start', { err: String(err) }));
     let lastOAuthCleanup = 0;
     const tick = (): void => {
       core.maintenance.runOnce().catch((err: unknown) => logger.error('maintenance failed', { err: String(err) }));

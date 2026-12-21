@@ -22,6 +22,7 @@
 | `MOOT_PROXY_HOPS` | | `1` | With `MOOT_TRUST_PROXY=true`: trusted proxies, so the client IP is the N-th `X-Forwarded-For` entry from the right (2 behind Front Door + Container Apps). See auth.md "Client IP" |
 | `MOOT_ALLOW_PRIVATE_CALLBACKS` | | `false` | Dev only: allow wake/callback URLs on private networks |
 | `MOOT_ALLOW_HTTP_CALLBACKS` | | `false` | Dev only: allow `http://` wake/callback URLs |
+| `MOOT_BUILD_COMMIT` | | unset | Source commit of the build (the image sets it from the `MOOT_COMMIT` build argument). Reported at `GET /` as `commit`, in the `listening`/`ready` log lines and in the `dispatcher.started` audit row |
 | `MOOT_FRONT_DOOR_ID` | | unset | Azure Front Door profile ID (GUID). When set, the api answers 403 to every request except `/healthz` and `/readyz` whose `X-Azure-FDID` header differs. Use together with an origin IP restriction |
 | `MOOT_MIGRATE_ON_START` | | `true` | Run migrations at startup (advisory-locked, safe with replicas). When `false` the process waits until every migration has been applied by another process before starting |
 | `MOOT_DISPATCHER_INTERVAL_MS` | | `2000` | Dispatcher poll interval |

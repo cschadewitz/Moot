@@ -71,7 +71,9 @@ export function buildApp(deps: { db: Db; config: MootConfig; logger: Logger; fet
       return next();
     });
   }
-  app.get('/', (c) => c.json({ name: 'moot', version: VERSION, mcp: `${config.publicBaseUrl}/mcp` }));
+  app.get('/', (c) =>
+    c.json({ name: 'moot', version: VERSION, ...(config.buildCommit ? { commit: config.buildCommit } : {}), mcp: `${config.publicBaseUrl}/mcp` })
+  );
   app.get('/healthz', (c) => c.json({ ok: true }));
   app.get('/readyz', async (c) => {
     try {
@@ -93,9 +95,9 @@ export function buildApp(deps: { db: Db; config: MootConfig; logger: Logger; fet
 }
 
 /** Health-only app for the dispatcher role. */
-export function buildHealthApp(db: Db): Hono {
+export function buildHealthApp(db: Db, buildCommit: string | null = null): Hono {
   const app = new Hono();
-  app.get('/healthz', (c) => c.json({ ok: true, role: 'dispatcher' }));
+  app.get('/healthz', (c) => c.json({ ok: true, role: 'dispatcher', ...(buildCommit ? { commit: buildCommit } : {}) }));
   app.get('/readyz', async (c) => {
     try {
       await db.query('SELECT 1');

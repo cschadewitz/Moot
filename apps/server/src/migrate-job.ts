@@ -22,10 +22,12 @@ async function main(): Promise<void> {
     .sort(([a], [b]) => (a < b ? -1 : 1))
     .map(([, v]) => v!);
 
-  const migrator = loginFromUrl(migratorUrl);
   const runtime = runtimeUrls.map(loginFromUrl);
 
   if (adminUrl) {
+    // The migrator's role name is only needed to provision it. Without an admin URL the migrator URL is used as
+    // given, so a login name that is not a plain role name (some connection poolers qualify it) still works.
+    const migrator = loginFromUrl(migratorUrl);
     const admin = createDb(adminUrl, { max: 1 });
     try {
       await provisionRoles(admin, { database: databaseFromUrl(migratorUrl), migrator, runtime });

@@ -41,6 +41,11 @@ export interface MootConfig {
    * served. Pair it with an origin IP restriction (infra/terraform does both).
    */
   frontDoorId: string | null;
+  /**
+   * Identifier of the build that is running (for example the source commit). When set, `GET /` reports it as
+   * `build`, so a deployment can be checked against the revision that was meant to go out.
+   */
+  buildId: string | null;
   /** Dev only: allow callbacks/wake URLs that resolve to private addresses. */
   allowPrivateCallbacks: boolean;
   /** Dev only: allow http:// callback and wake URLs. */
@@ -88,6 +93,13 @@ function frontDoorId(env: NodeJS.ProcessEnv): string | null {
   return v.toLowerCase();
 }
 
+function buildId(env: NodeJS.ProcessEnv): string | null {
+  const v = opt(env, 'MOOT_BUILD_ID');
+  if (v === null) return null;
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(v)) throw new Error('MOOT_BUILD_ID must be 1-64 letters, digits, dots, underscores or hyphens');
+  return v;
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): MootConfig {
   const role = (env.MOOT_ROLE ?? 'all') as ProcessRole;
   if (!['all', 'api', 'dispatcher'].includes(role)) throw new Error('MOOT_ROLE must be all, api or dispatcher');
@@ -114,6 +126,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): MootConfig {
     retention: { bodyDays: int(env, 'MOOT_RETENTION_BODY_DAYS', 30), auditDays: int(env, 'MOOT_RETENTION_AUDIT_DAYS', 180) },
     trustProxy: bool(env, 'MOOT_TRUST_PROXY', false) ? Math.max(1, int(env, 'MOOT_PROXY_HOPS', 1)) : false,
     frontDoorId: frontDoorId(env),
+    buildId: buildId(env),
     allowPrivateCallbacks: bool(env, 'MOOT_ALLOW_PRIVATE_CALLBACKS', false),
     allowHttpCallbacks: bool(env, 'MOOT_ALLOW_HTTP_CALLBACKS', false),
     migrateOnStart: bool(env, 'MOOT_MIGRATE_ON_START', true),
@@ -140,6 +153,7 @@ export function testConfig(overrides: Partial<MootConfig> = {}): MootConfig {
     retention: { bodyDays: 30, auditDays: 180 },
     trustProxy: false,
     frontDoorId: null,
+    buildId: null,
     allowPrivateCallbacks: true,
     allowHttpCallbacks: true,
     migrateOnStart: true,

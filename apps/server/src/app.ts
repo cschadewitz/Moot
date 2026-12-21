@@ -71,7 +71,9 @@ export function buildApp(deps: { db: Db; config: MootConfig; logger: Logger; fet
       return next();
     });
   }
-  app.get('/', (c) => c.json({ name: 'moot', version: VERSION, mcp: `${config.publicBaseUrl}/mcp` }));
+  app.get('/', (c) =>
+    c.json({ name: 'moot', version: VERSION, ...(config.buildId ? { build: config.buildId } : {}), mcp: `${config.publicBaseUrl}/mcp` })
+  );
   app.get('/healthz', (c) => c.json({ ok: true }));
   app.get('/readyz', async (c) => {
     try {

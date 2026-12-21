@@ -23,6 +23,7 @@
 | `MOOT_ALLOW_PRIVATE_CALLBACKS` | | `false` | Dev only: allow wake/callback URLs on private networks |
 | `MOOT_ALLOW_HTTP_CALLBACKS` | | `false` | Dev only: allow `http://` wake/callback URLs |
 | `MOOT_FRONT_DOOR_ID` | | unset | Azure Front Door profile ID (GUID). When set, the api answers 403 to every request except `/healthz` and `/readyz` whose `X-Azure-FDID` header differs. Use together with an origin IP restriction |
+| `MOOT_BUILD_ID` | | unset | Identifier of the running build, e.g. the source commit (1-64 letters, digits, `.`, `_`, `-`). When set, `GET /` includes it as `build` |
 | `MOOT_MIGRATE_ON_START` | | `true` | Run migrations at startup (advisory-locked, safe with replicas). When `false` the process waits until every migration has been applied by another process before starting |
 | `MOOT_DISPATCHER_INTERVAL_MS` | | `2000` | Dispatcher poll interval |
 | `MOOT_WAKE_NO_READ_ALERT_SECONDS` | | `7200` | Alert when a wake is not followed by a read |

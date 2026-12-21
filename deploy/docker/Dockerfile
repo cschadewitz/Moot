@@ -66,6 +66,10 @@ COPY --from=deps /app ./
 # `moot` CLI on the PATH (packages/cli, bin dist/cli.js).
 RUN printf '#!/bin/sh\nexec node /app/packages/cli/dist/cli.js "$@"\n' > /usr/local/bin/moot \
  && chmod 0755 /usr/local/bin/moot
+# The source commit, reported at GET / and in the start-up log lines, so a deployment can check which build
+# is serving. Declared late so that changing it does not invalidate the cached layers above.
+ARG MOOT_COMMIT=""
+ENV MOOT_BUILD_COMMIT=${MOOT_COMMIT}
 # Non-root: the `node` user (uid 1000) that the base image provides.
 USER node
 EXPOSE 8080

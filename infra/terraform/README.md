@@ -91,7 +91,8 @@ terraform apply infra.tfplan
 # 2. Build and push the image with ACR Tasks, from the repository root
 cd ../..
 eval "$(terraform -chdir=infra/terraform output -raw acr_build_command)"
-#   = az acr build --registry <acr name> --image moot:latest --file deploy/docker/Dockerfile .
+#   = az acr build --registry <acr name> --image moot:latest --build-arg MOOT_COMMIT=$(git rev-parse HEAD) \
+#       --file deploy/docker/Dockerfile .
 cd infra/terraform
 
 # 3. Create moot-migrate, moot-api and moot-dispatcher
@@ -122,6 +123,23 @@ The job is idempotent; run it again whenever you like. Its log:
 
 If you already have a published image (for example in GitHub Container Registry), set `image` to it: one
 `terraform apply` followed by `migrate` is enough.
+
+The `MOOT_COMMIT` build argument records the source commit in the image; the apps report it at `GET /`
+(`"commit"`), in their `listening` and `ready` log lines, and the dispatcher writes it to a
+`dispatcher.started` audit row when it starts. A deployment can check those to confirm which build serves.
+
+### Migrating during the apply (`migrate_on_apply`)
+
+With `migrate_on_apply = true`, `terraform apply` runs the job itself
+([`scripts/run-migration-job.sh`](scripts/run-migration-job.sh)), in this order: update `moot-migrate` to
+the new image, run it and wait, then update `moot-api` and `moot-dispatcher`. If the execution fails, times
+out (`MIGRATE_TIMEOUT_SECONDS`, default 900) or ran any other image, the apply stops there and both apps keep
+their current revision; fix the cause and apply again. The job runs again whenever the image or its secrets
+change. It needs the Azure CLI, signed in to the subscription, on the machine that runs Terraform, and it
+works with a saved plan (`terraform plan -out` then `terraform apply <plan>`), which is how
+the deployment workflow uses it. Set `MOOT_MIGRATION_RECEIPT_FILE` to have the script write the execution
+name, status, times and image as JSON. On the very first apps apply the job runs before the apps exist, so
+step 4 above is not needed.
 
 If ACR Tasks are not available in your subscription, build and push with Docker instead:
 
@@ -165,14 +183,19 @@ Use a new image tag per build so each apply rolls out a new revision:
 ```sh
 TAG=$(git rev-parse --short HEAD)
 az acr build --registry "$(terraform -chdir=infra/terraform output -raw acr_name)" \
-  --image "moot:$TAG" --file deploy/docker/Dockerfile .
+  --image "moot:$TAG" --build-arg MOOT_COMMIT="$(git rev-parse HEAD)" --file deploy/docker/Dockerfile .
 terraform -chdir=infra/terraform apply -var image_tag="$TAG"   # or set image_tag in terraform.tfvars
-(cd infra/terraform && migrate)                                  # the function from "First deployment"
+(cd infra/terraform && migrate)                                  # the function from "First deployment";
+                                                                 # not needed with migrate_on_apply = true
 ```
 
-The new revisions wait (`/readyz` 503) until the job has applied any new migrations; in single revision
-mode the old revision keeps serving until then. Migrations must stay compatible with the previous release
-for that window.
+Without `migrate_on_apply` the new revisions wait (`/readyz` 503) until the job has applied any new
+migrations; in single revision mode the old revision keeps serving until then, so a `/readyz` check on the
+public hostname can pass while the new revision is still waiting. Check the revision instead
+(`az containerapp show -n moot-api -g rg-moot --query "properties.{latest: latestRevisionName, ready:
+latestReadyRevisionName}"`, the two must match) and `GET /` for the commit. With `migrate_on_apply` the
+migration finishes before the new revisions exist. Either way the old release runs against the migrated
+schema for a while, so migrations must stay compatible with the previous release.
 
 Re-pushing the same tag (for example `latest`) does not change the app definition, so Terraform does
 nothing; restart the revisions instead (see below).

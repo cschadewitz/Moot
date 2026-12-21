@@ -84,6 +84,18 @@ variable "deploy_apps" {
   default     = true
 }
 
+variable "migrate_on_apply" {
+  description = <<-EOT
+    Run the moot-migrate job during `terraform apply`: after the job has the new image and before
+    the apps are updated. The apply stops, and the apps keep their current revision, unless the
+    migration succeeds with that exact image. Needs the Azure CLI, signed in to the subscription,
+    on the machine that runs Terraform. Off by default: then run the job yourself after each apply
+    (output migrate_command).
+  EOT
+  type        = bool
+  default     = false
+}
+
 variable "image" {
   description = "Full image reference for the apps and the migration job. Leave null to use <registry login server>/moot:<image_tag> in the registry created here."
   type        = string

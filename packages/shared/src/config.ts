@@ -41,11 +41,6 @@ export interface MootConfig {
    * served. Pair it with an origin IP restriction (infra/terraform does both).
    */
   frontDoorId: string | null;
-  /**
-   * Identifier of the build that is running (for example the source commit). When set, `GET /` reports it as
-   * `build`, so a deployment can be checked against the revision that was meant to go out.
-   */
-  buildId: string | null;
   /** Dev only: allow callbacks/wake URLs that resolve to private addresses. */
   allowPrivateCallbacks: boolean;
   /** Dev only: allow http:// callback and wake URLs. */
@@ -56,6 +51,8 @@ export interface MootConfig {
   dispatcherIntervalMs: number;
   /** Seconds after a successful wake with no read before alerting the owner. */
   wakeNoReadAlertSeconds: number;
+  /** Source commit of this build (MOOT_BUILD_COMMIT, set by the image), reported at GET /. null when unknown. */
+  buildCommit: string | null;
 }
 
 function req(env: NodeJS.ProcessEnv, name: string): string {
@@ -86,18 +83,16 @@ function randomSecret(): string {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+function buildCommit(env: NodeJS.ProcessEnv): string | null {
+  const v = opt(env, 'MOOT_BUILD_COMMIT');
+  return v !== null && /^[0-9a-f]{7,40}$/i.test(v) ? v.toLowerCase() : null;
+}
+
 function frontDoorId(env: NodeJS.ProcessEnv): string | null {
   const v = opt(env, 'MOOT_FRONT_DOOR_ID');
   if (v === null) return null;
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v)) throw new Error('MOOT_FRONT_DOOR_ID must be a GUID');
   return v.toLowerCase();
-}
-
-function buildId(env: NodeJS.ProcessEnv): string | null {
-  const v = opt(env, 'MOOT_BUILD_ID');
-  if (v === null) return null;
-  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(v)) throw new Error('MOOT_BUILD_ID must be 1-64 letters, digits, dots, underscores or hyphens');
-  return v;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): MootConfig {
@@ -126,12 +121,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): MootConfig {
     retention: { bodyDays: int(env, 'MOOT_RETENTION_BODY_DAYS', 30), auditDays: int(env, 'MOOT_RETENTION_AUDIT_DAYS', 180) },
     trustProxy: bool(env, 'MOOT_TRUST_PROXY', false) ? Math.max(1, int(env, 'MOOT_PROXY_HOPS', 1)) : false,
     frontDoorId: frontDoorId(env),
-    buildId: buildId(env),
     allowPrivateCallbacks: bool(env, 'MOOT_ALLOW_PRIVATE_CALLBACKS', false),
     allowHttpCallbacks: bool(env, 'MOOT_ALLOW_HTTP_CALLBACKS', false),
     migrateOnStart: bool(env, 'MOOT_MIGRATE_ON_START', true),
     dispatcherIntervalMs: int(env, 'MOOT_DISPATCHER_INTERVAL_MS', 2000),
-    wakeNoReadAlertSeconds: int(env, 'MOOT_WAKE_NO_READ_ALERT_SECONDS', 7200)
+    wakeNoReadAlertSeconds: int(env, 'MOOT_WAKE_NO_READ_ALERT_SECONDS', 7200),
+    buildCommit: buildCommit(env)
   };
 }
 
@@ -153,12 +148,12 @@ export function testConfig(overrides: Partial<MootConfig> = {}): MootConfig {
     retention: { bodyDays: 30, auditDays: 180 },
     trustProxy: false,
     frontDoorId: null,
-    buildId: null,
     allowPrivateCallbacks: true,
     allowHttpCallbacks: true,
     migrateOnStart: true,
     dispatcherIntervalMs: 200,
     wakeNoReadAlertSeconds: 7200,
+    buildCommit: null,
     ...overrides
   };
 }

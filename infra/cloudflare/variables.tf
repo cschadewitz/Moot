@@ -177,12 +177,13 @@ variable "database_password" {
 }
 
 variable "hyperdrive_origin_connection_limit" {
-  description = "Soft cap on connections Hyperdrive opens to the origin. Null uses Cloudflare's default. Keep it below the server's max_connections minus other users."
+  description = "Soft cap on connections Hyperdrive opens to the origin. Keep it below the server's max_connections minus other users. It is always set: left unset, Cloudflare fills in its own default and every later plan shows a change."
   type        = number
-  default     = null
+  default     = 20
+  nullable    = false
 
   validation {
-    condition     = var.hyperdrive_origin_connection_limit == null || try(var.hyperdrive_origin_connection_limit >= 5, false)
+    condition     = var.hyperdrive_origin_connection_limit >= 5
     error_message = "hyperdrive_origin_connection_limit must be at least 5."
   }
 }

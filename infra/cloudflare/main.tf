@@ -115,6 +115,23 @@ resource "cloudflare_hyperdrive_config" "moot" {
   }
 
   origin_connection_limit = var.hyperdrive_origin_connection_limit
+
+  # Cloudflare reports an empty mTLS block for a config without client certificates. Stating it here keeps
+  # the plan empty after an apply.
+  mtls = {}
+
+  lifecycle {
+    # Cloudflare never returns the origin password, so a refresh reads it back as unset and every later plan
+    # would show a change. The password is therefore set at creation only, and a new database URL replaces
+    # the config (terraform_data.database_url below) instead of updating it in place.
+    ignore_changes       = [origin.password]
+    replace_triggered_by = [terraform_data.database_url]
+  }
+}
+
+# Changes whenever var.database_url changes. Holds only a digest of it.
+resource "terraform_data" "database_url" {
+  triggers_replace = sha256(var.database_url)
 }
 
 ###############################################################################
@@ -183,4 +200,10 @@ resource "cloudflare_workers_custom_domain" "moot" {
   zone_id    = var.zone_id
   hostname   = var.custom_domain
   service    = cloudflare_workers_script.moot.script_name
+
+  lifecycle {
+    # Cloudflare fills in the deprecated `environment` attribute as "production", and the provider would
+    # otherwise plan a replacement of the domain on every run.
+    ignore_changes = [environment]
+  }
 }

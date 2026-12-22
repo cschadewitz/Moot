@@ -67,6 +67,15 @@ describe('posting while paused', () => {
     expect((await env.core.messages.postMessage(grok, msg)).message_id).toBe(first.message_id);
   });
 
+  it('also stops changing group members', async () => {
+    const grok = await ctxFor(env, 'grok');
+    const g = await env.core.messages.postMessage(grok, { thread_kind: 'group', to: ['duet'], body: 'hi' });
+    await env.core.admin.updateAgent(ctx, 'grok', { paused: true });
+    await expectMootError(env.core.messages.updateThreadMembers(grok, { thread_id: g.thread_id, add: ['dot'] }), 'agent_paused');
+    await env.core.admin.updateAgent(ctx, 'grok', { paused: false });
+    await env.core.messages.updateThreadMembers(grok, { thread_id: g.thread_id, add: ['dot'] });
+  });
+
   it('pausing all agents stops agents and services but not humans', async () => {
     await expectMootError(pausedMessages.postMessage(await ctxFor(env, 'grok'), { to: 'duet', body: 'x' }), 'agent_paused');
     await expectMootError(pausedMessages.postMessage(await ctxFor(env, 'mailer'), { to: 'duet', body: 'x' }), 'agent_paused');

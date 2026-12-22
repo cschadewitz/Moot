@@ -52,14 +52,12 @@ export class FakeNotifier implements Notifier {
   }
 }
 
-/** Only `get` is used by delivery. Starts from the defaults with `over` on top; change `values` to change a setting while a dispatcher runs. */
+/** Only `get` is used by delivery. Change `values`, or the `over` object passed in, to change a setting while a dispatcher runs. */
 export class FakeSettings implements Pick<SettingsService, 'get'> {
-  values: MootSettings;
-  constructor(over: Partial<MootSettings> = {}) {
-    this.values = { ...defaultSettings(testConfig()), ...over };
-  }
+  values: MootSettings = defaultSettings(testConfig());
+  constructor(private readonly over: Partial<MootSettings> = {}) {}
   async get(): Promise<MootSettings> {
-    return { ...this.values };
+    return { ...this.values, ...this.over };
   }
 }
 export const fakeSettings = (over: Partial<MootSettings> = {}): FakeSettings => new FakeSettings(over);

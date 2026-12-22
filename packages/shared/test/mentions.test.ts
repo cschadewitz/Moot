@@ -15,6 +15,12 @@ describe('parseMentions', () => {
     expect(parseMentions(body)).toEqual(ids);
   });
 
+  it('keeps a trailing hyphen only when the id has one', () => {
+    const isId = (id: string) => ['ann-', 'a-', 'bob'].includes(id);
+    expect(parseMentions('@ann- @a- @bob- @x-', isId)).toEqual(['ann-', 'a-', 'bob']);
+    expect(parseMentions('@ann hi', isId)).toEqual(['ann']);
+  });
+
   it('stays fast on hostile input', () => {
     const start = Date.now();
     parseMentions('@'.repeat(50_000) + '`'.repeat(50_001) + '@a-'.repeat(50_000));

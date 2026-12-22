@@ -63,6 +63,7 @@ export function createMaintenance(db: Db, settings: SettingsService, logger: Log
           WHERE d.created_at < $1::timestamptz - interval '24 hours'
             AND d.delivered_at IS NULL AND d.acked_at IS NULL AND d.pending_alerted_at IS NULL
             AND d.agent_id <> ALL($2::text[])
+            AND d.wake_requested
           FOR UPDATE SKIP LOCKED
        )
        UPDATE deliveries d SET pending_alerted_at = $1::timestamptz

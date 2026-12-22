@@ -32,11 +32,19 @@ export function toThreadView(r: ThreadViewRow): ThreadView {
   return v;
 }
 
-/** Column list for a ThreadView row; `$1` is the agent whose unread count is wanted, or NULL for all recipients. */
+/**
+ * Whether agent `$1` may see message `m` of thread `t`: replies to a broadcast are private to its creator.
+ * `$1` is NULL for the owner, who sees everything.
+ */
+export const VISIBLE_MESSAGE = `
+  ($1::text IS NULL OR t.kind <> 'broadcast' OR m.from_agent = $1::text
+   OR EXISTS (SELECT 1 FROM deliveries dv WHERE dv.message_id = m.id AND dv.agent_id = $1::text))`;
+
+/** Column list for a ThreadView row; `$1` is the agent whose view is wanted, or NULL for the owner's: all messages, all recipients. */
 export const THREAD_VIEW_COLUMNS = `
   t.id, t.kind, t.subject, t.status, t.created_by, t.created_at, t.last_message_at, t.max_hops,
   ARRAY(SELECT p2.agent_id FROM thread_participants p2 WHERE p2.thread_id = t.id ORDER BY p2.joined_at, p2.agent_id) AS participants,
-  (SELECT count(*)::int FROM messages m WHERE m.thread_id = t.id) AS message_count,
+  (SELECT count(*)::int FROM messages m WHERE m.thread_id = t.id AND ${VISIBLE_MESSAGE}) AS message_count,
   (SELECT count(*)::int FROM deliveries d WHERE d.thread_id = t.id AND d.acked_at IS NULL
      AND ($1::text IS NULL OR d.agent_id = $1::text)) AS unread_count`;
 

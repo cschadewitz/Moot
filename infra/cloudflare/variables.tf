@@ -359,7 +359,7 @@ variable "owner_secret" {
 }
 
 variable "github_client_id" {
-  description = "MOOT_GITHUB_CLIENT_ID for optional GitHub sign-in on the authorize page. Set together with github_client_secret and owner_github_login."
+  description = "MOOT_GITHUB_CLIENT_ID for optional GitHub sign-in on the admin pages and the authorize page. Set together with github_client_secret and owner_github_login."
   type        = string
   default     = null
 

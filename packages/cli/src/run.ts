@@ -230,7 +230,7 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
   });
 
   sub(program, 'threads', 'List threads you take part in, newest first (GET /v1/threads)', PARTICIPANT)
-    .option('--limit <n>', 'threads per page (server max 50)', intOpt(1))
+    .option('--limit <n>', 'threads per page (the server caps it, by default at 50)', intOpt(1))
     .option('--before <cursor>', 'cursor from a previous page')
     .action(async (o: { limit?: number; before?: string }, cmd: Command) => {
       const g = globals(cmd);
@@ -243,7 +243,7 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
     .option('--all', 'include messages you already acked')
     .option('--thread <id>', 'only this thread')
     .option('--history', 'with --thread: the whole thread, including your own messages and those from before you joined the group')
-    .option('--limit <n>', 'messages per call (server max 50)', intOpt(1))
+    .option('--limit <n>', 'messages per call (the server caps it, by default at 50)', intOpt(1))
     .action(async (o: { since?: number; all?: boolean; thread?: string; history?: boolean; limit?: number }, cmd: Command) => {
       const g = globals(cmd);
       if (o.history && o.thread === undefined) throw new UsageError('--history needs --thread <id>');

@@ -14,8 +14,8 @@ unchanged. The platform underneath changed in three steps, each decided by the o
 2. The owner then asked for Cloudflare as well, and chose (decision card, Dec 15) **Hyperdrive in front of an
    external PostgreSQL** over a D1 port, so every target shares one codebase and schema.
 3. The deployment that was rehearsed live is **Cloudflare Workers with Supabase**. The owner made it the target of
-   this change (Dec 22). The Azure Terraform has not run against a live subscription and continues in a separate
-   follow-up. The Node server keeps the settings it added (`MOOT_FRONT_DOOR_ID`, `MOOT_REVISION`,
+   this change (Dec 22). The Azure Terraform (`infra/terraform`, `docs/azure.md`) stays as an
+   alternative that has not run against a live subscription. The Node server keeps the settings it added (`MOOT_FRONT_DOOR_ID`, `MOOT_REVISION`,
    `MOOT_PROXY_HOPS`); all are off or neutral unless set.
 
 | Design doc | This build | Why |

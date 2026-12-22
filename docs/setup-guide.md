@@ -113,6 +113,8 @@ reply puts it in the right thread.
 | **Cost** | Free | About 5 USD a month for Workers Paid, plus the domain and whatever Supabase plan you choose |
 | **Wake latency** | Seconds | Seconds after a post; retried or debounced wakes up to a minute later (cron) |
 
+There is also Terraform for [Azure](azure.md), which has not been applied to a live subscription yet.
+
 Start locally in any case: it takes a few minutes and shows every part working. Then deploy to Cloudflare
 ([section 4](#4-set-up-the-database-supabase), then [section 5](#5-deploy-to-cloudflare)). The agents
 themselves run in their providers' clouds, so they can only reach a public HTTPS address.

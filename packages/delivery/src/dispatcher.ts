@@ -20,6 +20,7 @@ import {
   type MootConfig,
   type Notifier,
   type SecretBox,
+  type SettingsService,
   type WakeDispatcher
 } from '@moot/shared';
 import { claudeFireText, eventBody, slackNudgeBody, summarize, webhookBody, type WakeItem } from './adapters.js';
@@ -31,7 +32,7 @@ import {
   VERIFICATION_CACHE_MS
 } from './constants.js';
 import type { Sender } from './outbound.js';
-import { backoffMs, classify, MAX_ATTEMPTS, RATE_LIMIT_ATTEMPT_WINDOW_MS, type Verdict } from './retry.js';
+import { backoffMs, classify, RATE_LIMIT_ATTEMPT_WINDOW_MS, type Verdict } from './retry.js';
 
 export const CLAUDE_FIRE_HEADERS = {
   'anthropic-version': '2023-06-01',
@@ -57,6 +58,7 @@ export interface DispatcherDeps {
   audit: AuditLog;
   agents: AgentDirectory;
   notifier: Notifier;
+  settings: Pick<SettingsService, 'get'>;
   box: SecretBox;
   send: Sender;
   now: () => Date;
@@ -118,7 +120,7 @@ async function runPool<T>(items: T[], limit: number, fn: (item: T) => Promise<vo
 }
 
 export function createWakeDispatcher(deps: DispatcherDeps): WakeDispatcher {
-  const { db, config, audit, agents, notifier, box } = deps;
+  const { db, config, audit, agents, notifier, settings, box } = deps;
   const log = deps.logger;
   const leaseMs = deps.leaseMs ?? 120_000;
   const instanceId = `disp_${randomBytes(8).toString('hex')}`;
@@ -218,8 +220,9 @@ export function createWakeDispatcher(deps: DispatcherDeps): WakeDispatcher {
       }
     }
     const inc = consume ? 1 : 0;
-    const exhausted = rows.filter((r) => r.attempt + inc >= MAX_ATTEMPTS);
-    const retry = rows.filter((r) => r.attempt + inc < MAX_ATTEMPTS);
+    const { wake_max_attempts: maxAttempts } = await settings.get();
+    const exhausted = rows.filter((r) => r.attempt + inc >= maxAttempts);
+    const retry = rows.filter((r) => r.attempt + inc < maxAttempts);
     if (retry.length > 0) {
       const top = Math.max(...retry.map((r) => r.attempt + inc));
       const delay = verdict.retryAfterMs ?? backoffMs(top);
@@ -301,7 +304,7 @@ export function createWakeDispatcher(deps: DispatcherDeps): WakeDispatcher {
       `UPDATE wake_outbox SET status = CASE WHEN attempt + 1 >= $3 THEN 'dead' ELSE 'failed' END,
               attempt = attempt + 1, next_attempt_at = $2, last_error = 'interrupted', updated_at = $2
         WHERE id = ANY($1::bigint[])`,
-      [ids(rows), now, MAX_ATTEMPTS]
+      [ids(rows), now, (await settings.get()).wake_max_attempts]
     );
   }
 
@@ -593,7 +596,8 @@ export function createWakeDispatcher(deps: DispatcherDeps): WakeDispatcher {
   // -------------------------------------------------------------------------
 
   async function wakeNoReadMonitor(now: Date): Promise<void> {
-    const cutoff = new Date(now.getTime() - config.wakeNoReadAlertSeconds * 1000);
+    const { wake_no_read_alert_seconds: alertSeconds } = await settings.get();
+    const cutoff = new Date(now.getTime() - alertSeconds * 1000);
     const r = await db.query<{ agent_id: string; n: number; oldest: number }>(
       `WITH due AS (
          UPDATE deliveries SET wake_alerted_at = $2
@@ -603,7 +607,7 @@ export function createWakeDispatcher(deps: DispatcherDeps): WakeDispatcher {
        SELECT agent_id, count(*)::int AS n, min(seq) AS oldest FROM due GROUP BY agent_id ORDER BY agent_id`,
       [cutoff, now]
     );
-    const minutes = Math.round(config.wakeNoReadAlertSeconds / 60);
+    const minutes = Math.round(alertSeconds / 60);
     for (const row of r.rows) {
       await notifyOwner(
         'wake_no_read',

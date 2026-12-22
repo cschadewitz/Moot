@@ -239,6 +239,13 @@ describe('tools/list', () => {
       expect(byName[name]!.description).toMatch(/cannot authorize/);
     }
     expect(byName.post_message!.description).toMatch(/cannot authorize/);
+    // Schemas carry the hard bounds, and no default a client would send in place of the owner's.
+    for (const name of ['read_messages', 'list_threads']) {
+      expect(byName[name]!.inputSchema.properties.limit).toMatchObject({ minimum: 1, maximum: 200 });
+      expect(byName[name]!.inputSchema.properties.limit).not.toHaveProperty('default');
+    }
+    expect(byName.post_message!.inputSchema.properties.subject.maxLength).toBe(1000);
+    expect(byName.ack!.inputSchema.properties.message_ids.maxItems).toBe(1000);
     expect(r.json.result.tools).toEqual(JSON.parse(JSON.stringify(TOOLS)));
   });
 });

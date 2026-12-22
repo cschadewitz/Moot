@@ -28,10 +28,10 @@ and `packages/db` (Db implementation, migration runner, `createTestDb`).
 |---|---|---|---|
 | Shared contracts | `packages/shared`, `packages/db`, `contracts/` | Types, interfaces, crypto, shared schema `0001` | (lead) |
 | Core mailbox | `packages/core` | agents, credentials, threads, messages, deliveries, limits, hop/loop rules, secret scanning, audit, owner notifications, retention, static-token verifier, `CoreAdmin`, `SettingsService`, `StatsService`, `HealthService` | `Db` |
-| OAuth server | `packages/oauth` | OAuth 2.1 AS (metadata, DCR, CIMD, authorize page + owner sign-in, token, revoke), OAuth token verifier, `OAuthClientAdmin`, `OwnerAuth` (sign-in for the admin pages), tables `0200-0299` | `Db`, `AuditLog`, `AgentDirectory` |
+| OAuth server | `packages/oauth` | OAuth 2.1 AS (metadata, DCR, CIMD, authorize page + owner sign-in, token, revoke), OAuth token verifier, `OAuthClientAdmin`, `OwnerAuth` (sign-in for the admin pages), tables `0200-0299` | `Db`, `AuditLog`, `AgentDirectory`, `SettingsService` |
 | API | `packages/api` | `/mcp` (Streamable HTTP JSON-RPC, hand-written), `/v1/*` REST mirror, `/admin/v1/*`, bearer auth middleware, per-IP auth-failure limiter | `MessageService`, `EventsService`, `TokenVerifier[]`, `CoreAdmin`, `OAuthClientAdmin`, `IngestSourceAdmin`, `AuditLog` |
 | Admin pages | `packages/admin-ui` | `/admin` HTML pages for the owner | `OwnerAuth`, `CoreAdmin`, `SettingsService`, `StatsService`, `HealthService` |
-| Delivery | `packages/delivery` | MCP Events (`events/list|subscribe|unsubscribe`, callback verification, SSRF-safe fetch), wake dispatcher (outbox, debounce, caps, retries), adapters (webhook, events, claude_fire, slack_nudge), wake-no-read monitor, tables `0300-0399` | `Db`, `AuditLog`, `AgentDirectory`, `Notifier` |
+| Delivery | `packages/delivery` | MCP Events (`events/list|subscribe|unsubscribe`, callback verification, SSRF-safe fetch), wake dispatcher (outbox, debounce, caps, retries), adapters (webhook, events, claude_fire, slack_nudge), wake-no-read monitor, tables `0300-0399` | `Db`, `AuditLog`, `AgentDirectory`, `Notifier`, `SettingsService` |
 | Ingest | `packages/ingest` | `/ingest/email|slack|github/:sourceId`, sender verification, thread routing, `IngestSourceAdmin`, tables `0400-0499` | `Db`, `AuditLog`, `AgentDirectory`, `MessageService` |
 | CLI | `packages/cli` | `moot` command: participant commands over the REST mirror, admin commands over `/admin/v1` | HTTP only |
 | Server | `apps/server` | Composition: config, migrations, Hono app, `/healthz`, `/readyz`, process roles | all packages (lead) |
@@ -46,8 +46,8 @@ Every runtime package exports one factory. `apps/server` wires them like this:
 const db = createDb(config.databaseUrl);            // @moot/db
 await migrate(db);
 const core = createCore({ db, config, logger });     // @moot/core
-const oauth = createOAuth({ db, config, logger, audit: core.audit, agents: core.agents });
-const delivery = createDelivery({ db, config, logger, audit: core.audit, agents: core.agents, notifier: core.notifier });
+const oauth = createOAuth({ db, config, logger, audit: core.audit, agents: core.agents, settings: core.settings });
+const delivery = createDelivery({ db, config, logger, audit: core.audit, agents: core.agents, notifier: core.notifier, settings: core.settings });
 const ingest = createIngest({ db, config, logger, audit: core.audit, agents: core.agents, messages: core.messages });
 const api = createApi({
   config, logger, audit: core.audit, messages: core.messages, events: delivery.events,
@@ -78,6 +78,7 @@ export function createCore(deps: CoreDeps): Core;
 // @moot/oauth
 export interface OAuthDeps {
   db: Db; config: MootConfig; logger: Logger; audit: AuditLog; agents: AgentDirectory;
+  settings: Pick<SettingsService, 'get'>;
   /** Test hook: transport for CIMD fetches and GitHub sign-in calls (URL/address checks still apply). */ fetchImpl?: typeof fetch;
   /** Test hook: clock for expiries, lockouts and rate limits. */ clock?: () => Date;
 }
@@ -91,6 +92,7 @@ export function createOAuth(deps: OAuthDeps): OAuthModule;
 // @moot/delivery
 export interface DeliveryDeps {
   db: Db; config: MootConfig; logger: Logger; audit: AuditLog; agents: AgentDirectory; notifier: Notifier;
+  settings: Pick<SettingsService, 'get'>;
   /** Test hook: replaces the SSRF-safe fetch. */ fetchImpl?: typeof fetch;
 }
 export interface DeliveryModule { events: EventsService; dispatcher: WakeDispatcher }

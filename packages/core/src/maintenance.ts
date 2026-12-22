@@ -1,4 +1,4 @@
-import type { Db, Logger, Maintenance, MootConfig, Notifier, PurgeResult } from '@moot/shared';
+import type { Db, Logger, Maintenance, Notifier, PurgeResult, SettingsService } from '@moot/shared';
 import { SYSTEM_AGENT_ID } from './agents.js';
 
 const PURGE_JOB = 'purge';
@@ -8,7 +8,7 @@ export interface MaintenanceModule extends Maintenance {
   purgeNow(now?: Date): Promise<PurgeResult>;
 }
 
-export function createMaintenance(db: Db, config: MootConfig, logger: Logger, notifier: Notifier): MaintenanceModule {
+export function createMaintenance(db: Db, settings: SettingsService, logger: Logger, notifier: Notifier): MaintenanceModule {
   async function purge(now: Date, force: boolean): Promise<PurgeResult | null> {
     return db.transaction(async (tx) => {
       // Claim the daily slot atomically; several dispatcher replicas may race here.
@@ -24,20 +24,21 @@ export function createMaintenance(db: Db, config: MootConfig, logger: Logger, no
         [PURGE_JOB, now]
       );
       if (claim.rowCount === 0) return null;
+      const { audit_retention_days, body_retention_days } = await settings.get(tx);
 
       const audit = await tx.query(`DELETE FROM audit_log WHERE ts < $1::timestamptz - make_interval(days => $2::int)`, [
         now,
-        config.retention.auditDays
+        audit_retention_days
       ]);
       const bodies = await tx.query(
         `UPDATE messages SET body = NULL, body_purged_at = $1::timestamptz
           WHERE body IS NOT NULL AND created_at < $1::timestamptz - make_interval(days => $2::int)`,
-        [now, config.retention.bodyDays]
+        [now, body_retention_days]
       );
       const outbox = await tx.query(
         `DELETE FROM wake_outbox
           WHERE status IN ('sent', 'skipped', 'dead') AND created_at < $1::timestamptz - make_interval(days => $2::int)`,
-        [now, config.retention.bodyDays]
+        [now, body_retention_days]
       );
       // Housekeeping: dedupe keys only matter for 24 h.
       await tx.query(`DELETE FROM owner_notifications WHERE sent_at < $1::timestamptz - interval '7 days'`, [now]);

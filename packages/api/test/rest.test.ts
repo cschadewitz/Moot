@@ -71,7 +71,7 @@ describe('REST endpoints', () => {
 
   it('GET /v1/messages rejects bad query values with 400 invalid_request', async () => {
     const h = makeHarness();
-    for (const q of ['since_seq=abc', 'since_seq=-1', 'since_seq=1.5', 'limit=0', 'limit=51', 'unread_only=maybe']) {
+    for (const q of ['since_seq=abc', 'since_seq=-1', 'since_seq=1.5', 'limit=0', 'limit=201', 'unread_only=maybe']) {
       const r = await http(h.app, 'GET', `/v1/messages?${q}`);
       expect(r.status, q).toBe(400);
       expect(r.json.error.code).toBe('invalid_request');
@@ -133,7 +133,18 @@ describe('REST endpoints', () => {
     expect(r.json).toEqual({ acked: 2 });
     expect(h.messages.last()).toMatchObject({ method: 'ack', args: [{ up_to_seq: 12 }] });
     expect((await http(h.app, 'POST', '/v1/acks', { body: {} })).status).toBe(400);
-    expect((await http(h.app, 'POST', '/v1/acks', { body: { message_ids: Array.from({ length: 101 }, (_, i) => `m${i}`) } })).status).toBe(400);
+    expect((await http(h.app, 'POST', '/v1/acks', { body: { message_ids: Array.from({ length: 1001 }, (_, i) => `m${i}`) } })).status).toBe(400);
+  });
+
+  it('accepts values above the default limits: core enforces the current setting', async () => {
+    const h = makeHarness();
+    expect((await http(h.app, 'GET', '/v1/messages?limit=200')).status).toBe(200);
+    expect((await http(h.app, 'GET', '/v1/threads?limit=200')).status).toBe(200);
+    expect((await http(h.app, 'GET', '/v1/threads?limit=201')).status).toBe(400);
+    expect((await http(h.app, 'POST', '/v1/acks', { body: { message_ids: Array.from({ length: 1000 }, (_, i) => `m${i}`) } })).status).toBe(200);
+    const post = (n: number) => http(h.app, 'POST', '/v1/messages', { body: { to: 'duet', body: 'x', subject: 's'.repeat(n) } });
+    expect((await post(1000)).status).toBe(201);
+    expect((await post(1001)).status).toBe(400);
   });
 
   it('GET /v1/threads parses limit and before', async () => {

@@ -3,9 +3,8 @@
  */
 import type { SendOutcome } from './outbound.js';
 
-/** Delay after attempt n (1-based) failed. After the 6th failed attempt the row is dead. */
+/** Delay after attempt n (1-based) failed; later attempts reuse the last one. The wake_max_attempts setting ends the retries. */
 export const BACKOFF_MS = [30_000, 120_000, 600_000, 1_800_000, 7_200_000] as const;
-export const MAX_ATTEMPTS = BACKOFF_MS.length + 1;
 
 /** A 429 with Retry-After consumes at most one attempt per this window. */
 export const RATE_LIMIT_ATTEMPT_WINDOW_MS = 60 * 60 * 1000;

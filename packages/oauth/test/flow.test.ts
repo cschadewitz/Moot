@@ -346,6 +346,19 @@ describe('authorization code flow', () => {
     expect(((await dead.json()) as { error: string }).error).toBe('invalid_grant');
   });
 
+  it('refresh tokens last connection_idle_days, as set when they were issued', async () => {
+    h.settings.connection_idle_days = 2;
+    const { tokens, clientId } = await fullGrant(h, { agentId: 'duet' });
+    const use = (refresh_token: string) => tokenRequest(h, { grant_type: 'refresh_token', refresh_token, client_id: clientId });
+    advance(h, 2 * 24 * 3600 - 60);
+    h.settings.connection_idle_days = 1;
+    const second = await use(tokens.refresh_token);
+    expect(second.status).toBe(200);
+    advance(h, 24 * 3600 + 1);
+    expect((await use(((await second.json()) as TokenResponse).refresh_token)).status).toBe(400);
+    delete h.settings.connection_idle_days;
+  });
+
   it('a can_write=false agent never gets moot:write', async () => {
     const { tokens, clientId } = await fullGrant(h, { agentId: 'dot' });
     expect(tokens.scope).toBe('moot:read moot:events');

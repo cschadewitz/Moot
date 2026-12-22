@@ -1,9 +1,11 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import {
+  defaultSettings,
   eventIdFor,
   newMessageId,
   newThreadId,
+  testConfig,
   type Agent,
   type AgentDirectory,
   type AuditEntry,
@@ -11,6 +13,7 @@ import {
   type Db,
   type Intent,
   type Logger,
+  type MootSettings,
   type NotificationKind,
   type Notifier,
   type Principal,
@@ -47,6 +50,11 @@ export class FakeNotifier implements Notifier {
     this.calls.push({ kind, text, dedupeKey: opts?.dedupeKey });
   }
 }
+
+/** The default settings with `over` on top. */
+export const fakeSettings = (over: Partial<MootSettings> = {}) => ({
+  get: async (): Promise<MootSettings> => ({ ...defaultSettings(testConfig()), ...over })
+});
 
 interface AgentRow {
   id: string;

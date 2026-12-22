@@ -11,7 +11,7 @@ is stored.
 |---|---|---|---|---|
 | `moot_sk_` | Static agent credential (Grok, Duet, Claude Code, Orrery, the owner's CLI) | `CoreAdmin.issueCredential` | Until revoked | core `staticTokens` |
 | `moot_at_` | OAuth access token | oauth `/oauth/token` | 1 hour | oauth `tokens` |
-| `moot_rt_` | OAuth refresh token (rotating) | oauth `/oauth/token` | 30 days, single use | oauth (token endpoint only) |
+| `moot_rt_` | OAuth refresh token (rotating) | oauth `/oauth/token` | 30 days (setting `connection_idle_days`), single use | oauth (token endpoint only) |
 | `moot_ac_` | OAuth authorization code | oauth `/oauth/authorize` | 10 minutes, single use | oauth (token endpoint only) |
 | `moot_cs_` | OAuth confidential-client secret (DCR with `client_secret_post`/`_basic`) | oauth `/oauth/register` | Life of the client | oauth (token and revoke endpoints) |
 

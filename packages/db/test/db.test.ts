@@ -34,3 +34,37 @@ describe('migrations', () => {
     expect(got).toEqual(['dot']);
   });
 });
+
+describe('0006_groups_settings', () => {
+  it('fills in sizes and expected replies for messages posted before it', async () => {
+    const old = await createTestDb('moot_dbpkg_0006', { until: '0006_groups_settings.sql' });
+    try {
+      const sql = old.db;
+      await sql.query(`INSERT INTO agents (id, display_name, provider, kind) VALUES ('ann', 'A', 'x', 'agent'), ('bob', 'B', 'x', 'agent')`);
+      await sql.query(`INSERT INTO threads (id, created_by) VALUES ('t', 'ann')`);
+      const post = async (id: string, from: string, body: string | null, intent: string | null): Promise<void> => {
+        await sql.query(`INSERT INTO messages (id, thread_id, from_agent, body, intent, source) VALUES ($1, 't', $2, $3, $4, 'mcp')`, [id, from, body, intent]);
+        await sql.query(`INSERT INTO deliveries (message_id, agent_id, seq, thread_id) SELECT id, 'bob', seq, 't' FROM messages WHERE id = $1`, [id]);
+      };
+      await post('m1', 'ann', 'héllo', 'question');
+      await post('m2', 'ann', null, null);
+      await post('m3', 'ann', 'fyi', 'info');
+      await post('m4', 'moot', 'alert', null);
+
+      expect(await migrate(sql)).toContain('0006_groups_settings.sql');
+      const r = await sql.query(
+        `SELECT m.id, m.body_bytes, m.mentions, d.expects_reply, d.wake_requested, t.kind
+           FROM messages m JOIN deliveries d ON d.message_id = m.id JOIN threads t ON t.id = m.thread_id ORDER BY m.seq`
+      );
+      const same = { mentions: [], wake_requested: true, kind: 'direct' };
+      expect(r.rows).toEqual([
+        { id: 'm1', body_bytes: 6, expects_reply: true, ...same },
+        { id: 'm2', body_bytes: null, expects_reply: true, ...same },
+        { id: 'm3', body_bytes: 3, expects_reply: false, ...same },
+        { id: 'm4', body_bytes: 5, expects_reply: false, ...same }
+      ]);
+    } finally {
+      await old.drop();
+    }
+  });
+});

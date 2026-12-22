@@ -392,7 +392,7 @@ variable "owner_github_login" {
 ###############################################################################
 
 variable "rate_limit_enabled" {
-  description = "Create a zone rate-limiting rule (http_ratelimit phase) for /mcp, /v1 and /oauth on custom_domain. Needs custom_domain, zone_id and workers_dev_enabled = false. The zone must not already have an http_ratelimit entry-point ruleset (import it instead). Moot's own per-agent and per-IP limits apply either way."
+  description = "Create a zone rate-limiting rule (http_ratelimit phase) for /mcp, /v1, /oauth and /admin on custom_domain. Needs custom_domain, zone_id and workers_dev_enabled = false. The zone must not already have an http_ratelimit entry-point ruleset (import it instead). Moot's own per-agent and per-IP limits apply either way."
   type        = bool
   default     = false
 
@@ -408,7 +408,7 @@ variable "rate_limit_enabled" {
 }
 
 variable "rate_limit_match_host" {
-  description = "Limit the rate-limiting rule to requests for custom_domain. Cloudflare's Free plan only accepts the path (and verified bot) in a rate-limiting expression, so set this to false there: the rule then matches /mcp, /v1 and /oauth on every hostname of the zone. Also leave rate_limit_exempt_cidrs empty on that plan."
+  description = "Limit the rate-limiting rule to requests for custom_domain. Cloudflare's Free plan only accepts the path (and verified bot) in a rate-limiting expression, so set this to false there: the rule then matches /mcp, /v1, /oauth and /admin on every hostname of the zone. Also leave rate_limit_exempt_cidrs empty on that plan."
   type        = bool
   default     = true
 }

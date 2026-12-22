@@ -146,6 +146,22 @@ the socket address. With `MOOT_TRUST_PROXY=true` it is the **N-th `X-Forwarded-F
 `MOOT_PROXY_HOPS` (default 1: one reverse proxy in front of the server). The left-most entries are client-controlled
 and never trusted. The Cloudflare Worker uses `CF-Connecting-IP` instead.
 
+## Admin page sign-in (`OwnerAuth`)
+
+The pages under `/admin` have their own session, separate from the authorize page's: signing in to one does not sign in to
+the other.
+
+- Method: GitHub when `config.github` is set, and then only GitHub; otherwise the owner password; neither → no admin page.
+- Session: cookie `moot_admin`, `Path=/admin`, HttpOnly, `SameSite=Lax`, `Secure` unless the issuer is a local http origin, 12
+  hours. An HMAC-signed value (`MOOT_SESSION_SECRET`, its own label) holding the expiry, a random id and the method. A
+  session made with a method that is no longer the current one is not valid.
+- CSRF token: HMAC of the session under its own label. `PageRouter` checks it on every form, along with the `Origin` header.
+- Password: the same lockout as the authorize page (5 failures per IP in 15 minutes → locked 15 minutes), counted together
+  with it. Audit `oauth.owner_login` with target `admin:password` or `admin:github`.
+- GitHub: the same OAuth app and callback, `/oauth/github/callback`. The signed state says whether the sign-in is for the
+  authorize page or the admin page, and carries the return path, which must be under `/admin`. The callback sets the cookie of
+  that one surface and redirects.
+
 ## Admin token and owner secret
 
 `MOOT_ADMIN_TOKEN` (admin API) and `MOOT_OWNER_SECRET` (authorize page) are separate secrets: Worker secret bindings on

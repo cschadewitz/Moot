@@ -9,11 +9,15 @@ Read in this order:
 1. [decisions.md](decisions.md): how the design doc's open questions were answered, and where the build differs from its platform choices.
 2. This file: components, package boundaries, conventions.
 3. [database.md](database.md): schema ownership and migration ranges (`packages/db/migrations/0001_init.sql` is the shared schema).
-4. [http-api.md](http-api.md): MCP transport, the six tools, REST mirror, admin API, errors.
+4. [http-api.md](http-api.md): MCP transport, the tools, REST mirror, admin API, errors.
 5. [auth.md](auth.md): tokens, scopes, OAuth server, owner sign-in.
 6. [events-and-wake.md](events-and-wake.md): MCP Events, wake outbox, wake adapters, alerts.
 7. [ingest.md](ingest.md): email, Slack and GitHub ingest.
-8. [config.md](config.md): environment variables, process roles, health checks, container contract.
+8. [groups.md](groups.md): group and broadcast threads, mentions, members, history.
+9. [settings.md](settings.md): runtime settings, pause, the change log.
+10. [stats.md](stats.md): message statistics and agent health.
+11. [admin-ui.md](admin-ui.md): the owner's admin pages.
+12. [config.md](config.md): environment variables, process roles, health checks, container contract.
 
 Code-level contract: `packages/shared/src` (types, errors, interfaces, crypto, webhook signing, config)
 and `packages/db` (Db implementation, migration runner, `createTestDb`).
@@ -23,9 +27,10 @@ and `packages/db` (Db implementation, migration runner, `createTestDb`).
 | Component | Package / dir | Owns | Depends on (interfaces only) |
 |---|---|---|---|
 | Shared contracts | `packages/shared`, `packages/db`, `contracts/` | Types, interfaces, crypto, shared schema `0001` | (lead) |
-| Core mailbox | `packages/core` | agents, credentials, threads, messages, deliveries, limits, hop/loop rules, secret scanning, audit, owner notifications, retention, static-token verifier, `CoreAdmin` | `Db` |
-| OAuth server | `packages/oauth` | OAuth 2.1 AS (metadata, DCR, CIMD, authorize page + owner sign-in, token, revoke), OAuth token verifier, `OAuthClientAdmin`, tables `0200-0299` | `Db`, `AuditLog`, `AgentDirectory` |
+| Core mailbox | `packages/core` | agents, credentials, threads, messages, deliveries, limits, hop/loop rules, secret scanning, audit, owner notifications, retention, static-token verifier, `CoreAdmin`, `SettingsService`, `StatsService`, `HealthService` | `Db` |
+| OAuth server | `packages/oauth` | OAuth 2.1 AS (metadata, DCR, CIMD, authorize page + owner sign-in, token, revoke), OAuth token verifier, `OAuthClientAdmin`, `OwnerAuth` (sign-in for the admin pages), tables `0200-0299` | `Db`, `AuditLog`, `AgentDirectory` |
 | API | `packages/api` | `/mcp` (Streamable HTTP JSON-RPC, hand-written), `/v1/*` REST mirror, `/admin/v1/*`, bearer auth middleware, per-IP auth-failure limiter | `MessageService`, `EventsService`, `TokenVerifier[]`, `CoreAdmin`, `OAuthClientAdmin`, `IngestSourceAdmin`, `AuditLog` |
+| Admin pages | `packages/admin-ui` | `/admin` HTML pages for the owner | `OwnerAuth`, `CoreAdmin`, `SettingsService`, `StatsService`, `HealthService` |
 | Delivery | `packages/delivery` | MCP Events (`events/list|subscribe|unsubscribe`, callback verification, SSRF-safe fetch), wake dispatcher (outbox, debounce, caps, retries), adapters (webhook, events, claude_fire, slack_nudge), wake-no-read monitor, tables `0300-0399` | `Db`, `AuditLog`, `AgentDirectory`, `Notifier` |
 | Ingest | `packages/ingest` | `/ingest/email|slack|github/:sourceId`, sender verification, thread routing, `IngestSourceAdmin`, tables `0400-0499` | `Db`, `AuditLog`, `AgentDirectory`, `MessageService` |
 | CLI | `packages/cli` | `moot` command: participant commands over the REST mirror, admin commands over `/admin/v1` | HTTP only |
@@ -47,10 +52,12 @@ const ingest = createIngest({ db, config, logger, audit: core.audit, agents: cor
 const api = createApi({
   config, logger, audit: core.audit, messages: core.messages, events: delivery.events,
   verifiers: [core.staticTokens, oauth.tokens],
-  admin: { core: core.admin, oauth: oauth.clients, ingest: ingest.sources }
+  admin: { core: core.admin, oauth: oauth.clients, ingest: ingest.sources, settings: core.settings, stats: core.stats, health: core.health }
 });
+const adminUi = createAdminUi({ config, logger, owner: oauth.owner, core: core.admin, settings: core.settings, stats: core.stats, health: core.health }); // @moot/admin-ui
 app.route('/', oauth.routes);   // /.well-known/oauth-*, /oauth/*
 app.route('/', api.routes);     // /mcp, /v1/*, /admin/v1/*
+app.route('/', adminUi.routes); // /admin, /admin/*
 app.route('/', ingest.routes);  // /ingest/*
 // dispatcher role: delivery.dispatcher.start(); setInterval(() => core.maintenance.runOnce(), 60_000);
 //                  oauth.cleanup() at most once an hour
@@ -64,6 +71,7 @@ export interface CoreDeps { db: Db; config: MootConfig; logger: Logger }
 export interface Core {
   audit: AuditLog; notifier: Notifier; agents: AgentDirectory; messages: MessageService;
   staticTokens: TokenVerifier; admin: CoreAdmin; maintenance: Maintenance;
+  settings: SettingsService; stats: StatsService; health: HealthService;
 }
 export function createCore(deps: CoreDeps): Core;
 
@@ -74,7 +82,7 @@ export interface OAuthDeps {
   /** Test hook: clock for expiries, lockouts and rate limits. */ clock?: () => Date;
 }
 export interface OAuthModule {
-  routes: Hono; tokens: TokenVerifier; clients: OAuthClientAdmin;
+  routes: Hono; tokens: TokenVerifier; clients: OAuthClientAdmin; owner: OwnerAuth;
   /** Delete stale unbound clients, expired codes and tokens, old rate-limit rows. The dispatcher calls it hourly. */
   cleanup(now?: Date): Promise<CleanupResult>;
 }
@@ -101,7 +109,7 @@ export function createIngest(deps: IngestDeps): IngestModule;
 export interface ApiDeps {
   config: MootConfig; logger: Logger; audit: AuditLog; messages: MessageService; events: EventsService;
   verifiers: TokenVerifier[];
-  admin: { core: CoreAdmin; oauth: OAuthClientAdmin; ingest: IngestSourceAdmin };
+  admin: { core: CoreAdmin; oauth: OAuthClientAdmin; ingest: IngestSourceAdmin; settings: SettingsService; stats: StatsService; health: HealthService };
 }
 export interface ApiModule { routes: Hono }
 export function createApi(deps: ApiDeps): ApiModule;
@@ -147,7 +155,7 @@ Every component records its own actions through `AuditLog.record`. Action names:
 
 | Area | Actions |
 |---|---|
-| core | `agents.list`, `messages.post`, `messages.read`, `messages.wait`, `messages.ack`, `threads.list`, `thread.closed`, `auth.static_ok` (not recorded per call; last_used only), `auth.revoked_token`, `notify.owner` |
+| core | `agents.list`, `messages.post`, `messages.read`, `messages.wait`, `messages.ack`, `threads.list`, `threads.members`, `thread.closed`, `auth.static_ok` (not recorded per call; last_used only), `auth.revoked_token`, `notify.owner` |
 | api | `auth.failed` (no agent; target = token prefix shape only, e.g. `moot_sk_`), `auth.insufficient_scope` |
 | admin (core/oauth/ingest) | `admin.<object>.<verb>`, e.g. `admin.agent.create`, `admin.credential.revoke`, `admin.oauth_client.bind`, `admin.ingest_source.create`, `admin.purge` |
 | oauth | `oauth.register`, `oauth.authorize`, `oauth.owner_login`, `oauth.token`, `oauth.refresh`, `oauth.refresh_reuse`, `oauth.revoke` |

@@ -22,7 +22,9 @@ export interface AgentRow {
   kind: AgentKind;
   description: string | null;
   can_write: boolean;
+  can_broadcast: boolean;
   status: AgentStatus;
+  paused_at: Date | null;
   wake_type: WakeType;
   wake_url: string | null;
   wake_secret_ref: string | null;
@@ -48,7 +50,9 @@ export function toAgent(r: AgentRow): Agent {
     kind: r.kind,
     description: r.description,
     canWrite: r.can_write,
+    canBroadcast: r.can_broadcast,
     status: r.status,
+    pausedAt: iso(r.paused_at),
     wake: {
       type: r.wake_type,
       url: r.wake_url,
@@ -77,7 +81,9 @@ export function toAdminAgentView(r: AgentRow): AdminAgentView {
     kind: r.kind,
     description: r.description,
     can_write: r.can_write,
+    can_broadcast: r.can_broadcast,
     status: r.status,
+    paused_at: iso(r.paused_at),
     wake: {
       type: r.wake_type,
       url: r.wake_url,

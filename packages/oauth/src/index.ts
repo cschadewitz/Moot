@@ -1,7 +1,8 @@
 import type { Hono } from 'hono';
-import type { AgentDirectory, AuditLog, Db, Logger, MootConfig, OAuthClientAdmin, TokenVerifier } from '@moot/shared';
+import type { AgentDirectory, AuditLog, Db, Logger, MootConfig, OAuthClientAdmin, OwnerAuth, TokenVerifier } from '@moot/shared';
 import { createOAuthClientAdmin } from './admin.js';
 import { ClientResolver } from './clients.js';
+import { createOwnerAuth } from './owner.js';
 import { createRoutes } from './routes.js';
 import { SessionManager } from './session.js';
 import { OAuthStore, type CleanupResult } from './store.js';
@@ -24,6 +25,8 @@ export interface OAuthModule {
   routes: Hono;
   tokens: TokenVerifier;
   clients: OAuthClientAdmin;
+  /** Owner sign-in for the admin page. */
+  owner: OwnerAuth;
   /**
    * Delete unbound clients that never completed an authorization (after 24 h), codes a day past expiry,
    * expired tokens, and stale rate-limit rows. Also runs opportunistically (at most hourly) on registration;
@@ -75,6 +78,7 @@ export function createOAuth(deps: OAuthDeps): OAuthModule {
     routes,
     tokens: createOAuthTokenVerifier({ store, agents: deps.agents, logger, clock }),
     clients: createOAuthClientAdmin({ store, agents: deps.agents, audit: deps.audit, clock }),
+    owner: createOwnerAuth(),
     cleanup
   };
 }

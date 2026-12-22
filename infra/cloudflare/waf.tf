@@ -8,7 +8,7 @@
 # never block Anthropic's or OpenAI's published egress IPs.
 
 locals {
-  rate_limit_paths = "(http.request.uri.path eq \"/mcp\" or starts_with(http.request.uri.path, \"/v1/\") or starts_with(http.request.uri.path, \"/oauth/\"))"
+  rate_limit_paths = "(http.request.uri.path eq \"/mcp\" or starts_with(http.request.uri.path, \"/v1/\") or starts_with(http.request.uri.path, \"/oauth/\") or http.request.uri.path eq \"/admin\" or starts_with(http.request.uri.path, \"/admin/\"))"
   rate_limit_expression = join(" and ", compact([
     var.custom_domain == null || !var.rate_limit_match_host ? "" : "http.host eq \"${var.custom_domain}\"",
     local.rate_limit_paths,
@@ -21,13 +21,13 @@ resource "cloudflare_ruleset" "rate_limit" {
 
   zone_id     = var.zone_id
   name        = "${var.worker_name} rate limits"
-  description = "Per-IP rate limit for Moot's /mcp, /v1 and /oauth endpoints"
+  description = "Per-IP rate limit for Moot's /mcp, /v1, /oauth and /admin endpoints"
   kind        = "zone"
   phase       = "http_ratelimit"
 
   rules = [{
     ref         = "${replace(var.worker_name, "-", "_")}_api_rate_limit"
-    description = "Moot: per-IP limit on /mcp, /v1 and /oauth (provider egress ranges exempt)"
+    description = "Moot: per-IP limit on /mcp, /v1, /oauth and /admin (provider egress ranges exempt)"
     expression  = local.rate_limit_expression
     action      = "block"
     enabled     = true

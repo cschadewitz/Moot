@@ -501,6 +501,17 @@ export function createCoreAdmin(
       }));
     },
 
+    // Filled in by the thread viewer and group thread work; the shapes are fixed in contracts/http-api.md.
+    async listThreads() {
+      throw new MootError('unavailable', 'Thread listing is not available yet');
+    },
+    async postAsOwner() {
+      throw new MootError('unavailable', 'Posting as the owner is not available yet');
+    },
+    async updateThreadMembers() {
+      throw new MootError('unavailable', 'Group threads are not available yet');
+    },
+
     async getThread(_ctx: AdminContext, threadId: string): Promise<AdminThreadDetail> {
       if (typeof threadId !== 'string' || threadId.length > 64) throw new MootError('not_found', 'Thread not found');
       const thread = await threadViewOrThrow(threadId);
@@ -515,19 +526,20 @@ export function createCoreAdmin(
         hop: number;
         created_at: Date;
         source: MessageSource;
+        mentions: string[];
       }>(
-        `SELECT id, seq, thread_id, from_agent, body, intent, in_reply_to, hop, created_at, source
+        `SELECT id, seq, thread_id, from_agent, body, intent, in_reply_to, hop, created_at, source, mentions
            FROM messages WHERE thread_id = $1 ORDER BY seq ASC`,
         [threadId]
       );
-      const d = await db.query<{ message_id: string; agent_id: string; delivered_at: Date | null; acked_at: Date | null; woken_at: Date | null }>(
-        `SELECT message_id, agent_id, delivered_at, acked_at, woken_at FROM deliveries WHERE thread_id = $1 ORDER BY agent_id`,
+      const d = await db.query<{ message_id: string; agent_id: string; delivered_at: Date | null; acked_at: Date | null; woken_at: Date | null; expects_reply: boolean }>(
+        `SELECT message_id, agent_id, delivered_at, acked_at, woken_at, expects_reply FROM deliveries WHERE thread_id = $1 ORDER BY agent_id`,
         [threadId]
       );
-      const byMsg = new Map<string, Array<{ agent_id: string; delivered_at: string | null; acked_at: string | null; woken_at: string | null }>>();
+      const byMsg = new Map<string, Array<{ agent_id: string; delivered_at: string | null; acked_at: string | null; woken_at: string | null; expects_reply: boolean }>>();
       for (const x of d.rows) {
         const list = byMsg.get(x.message_id) ?? [];
-        list.push({ agent_id: x.agent_id, delivered_at: iso(x.delivered_at), acked_at: iso(x.acked_at), woken_at: iso(x.woken_at) });
+        list.push({ agent_id: x.agent_id, delivered_at: iso(x.delivered_at), acked_at: iso(x.acked_at), woken_at: iso(x.woken_at), expects_reply: x.expects_reply });
         byMsg.set(x.message_id, list);
       }
       const messages: AdminThreadDetail['messages'] = m.rows.map((x) => {
@@ -543,6 +555,9 @@ export function createCoreAdmin(
           created_at: isoReq(x.created_at),
           source: x.source,
           untrusted: true,
+          thread_kind: thread.kind,
+          mentions: x.mentions,
+          expects_reply: recipients.some((r) => r.expects_reply),
           recipients
         };
         if (thread.subject !== undefined) v.subject = thread.subject;

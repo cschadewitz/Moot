@@ -175,8 +175,9 @@ export interface TestDb {
 /**
  * Create a fresh, migrated database for a test file.
  * Uses MOOT_TEST_DATABASE_URL (default postgres://moot:moot@127.0.0.1:5432/moot) as the admin connection.
+ * `until` leaves out that migration and every later-named one, to test a migration against existing rows.
  */
-export async function createTestDb(prefix = 'moot_test'): Promise<TestDb> {
+export async function createTestDb(prefix = 'moot_test', opts: { until?: string } = {}): Promise<TestDb> {
   const adminUrl = process.env.MOOT_TEST_DATABASE_URL ?? 'postgres://moot:moot@127.0.0.1:5432/moot';
   const name = `${prefix}_${Date.now().toString(36)}_${randomBytes(3).toString('hex')}`.toLowerCase();
   const admin = new pg.Client({ connectionString: adminUrl });
@@ -187,7 +188,7 @@ export async function createTestDb(prefix = 'moot_test'): Promise<TestDb> {
   u.pathname = `/${name}`;
   const url = u.toString();
   const db = createDb(url, { max: 5 });
-  await migrate(db);
+  await migrateFrom(db, (await loadMigrations()).filter((m) => opts.until === undefined || m.name < opts.until));
   return {
     db,
     url,

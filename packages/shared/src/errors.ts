@@ -10,6 +10,7 @@ export type MootErrorCode =
   | 'forbidden'
   | 'insufficient_scope'
   | 'read_only_agent'
+  | 'agent_paused'
   | 'unknown_agent'
   | 'not_found'
   | 'not_participant'
@@ -30,6 +31,7 @@ export const ERROR_HTTP_STATUS: Record<MootErrorCode, number> = {
   forbidden: 403,
   insufficient_scope: 403,
   read_only_agent: 403,
+  agent_paused: 403,
   unknown_agent: 404,
   not_found: 404,
   not_participant: 403,

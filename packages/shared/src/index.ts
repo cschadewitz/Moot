@@ -7,6 +7,8 @@ export * from './webhooks.js';
 export * from './canonical-json.js';
 export * from './logger.js';
 export * from './config.js';
+export * from './settings.js';
+export * from './mentions.js';
 export * from './db.js';
 export * from './interfaces.js';
 export * from './net.js';

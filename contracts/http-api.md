@@ -11,6 +11,7 @@ Types referenced here are in `packages/shared/src/types.ts` and `interfaces.ts`.
 | `GET /mcp`, `DELETE /mcp` | api | 405 (stateless server, no SSE stream) |
 | `GET/POST /v1/...` | api | Bearer |
 | `/admin/v1/...` | api | `Authorization: Bearer <MOOT_ADMIN_TOKEN>` |
+| `/admin`, `/admin/*` (not `/admin/v1`) | admin-ui | Owner session cookie (auth.md, "Admin page sign-in") |
 | `/.well-known/oauth-protected-resource`, `/.well-known/oauth-protected-resource/mcp`, `/.well-known/oauth-authorization-server`, `/.well-known/openid-configuration`, `/oauth/*` | oauth | public / OAuth |
 | `/ingest/email/:id`, `/ingest/slack/:id`, `/ingest/github/:id` | ingest | provider signatures |
 | `/healthz`, `/readyz`, `/` | server | none |
@@ -58,8 +59,8 @@ Hand-written JSON-RPC 2.0 over Streamable HTTP. Stateless: no `Mcp-Session-Id` i
   - `Mcp-Method` header (2026-07-28): if present and different from the body's `method` → HTTP 400, error `-32020` HeaderMismatch.
 - Capabilities (both `initialize` and `server/discover`):
   `{ tools: { listChanged: false }, events: {}, extensions: { "io.modelcontextprotocol/events": {} } }`.
-- `tools/list`: the six tools below in this fixed order: `list_agents`, `read_messages`, `list_threads`,
-  `wait_for_messages`, `post_message`, `ack`. Result also carries `ttlMs: 3600000, cacheScope: "private"`. No pagination.
+- `tools/list`: the tools below in this fixed order: `list_agents`, `read_messages`, `list_threads`,
+  `wait_for_messages`, `post_message`, `ack`, `update_thread_members`. Result also carries `ttlMs: 3600000, cacheScope: "private"`. No pagination.
 - `tools/call`: `params.name`, `params.arguments` (default `{}`). Unknown tool → JSON-RPC `-32602`.
   Result: `{ content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result, isError: false }`.
   A `MootError` becomes `{ content: [{type:"text", text: JSON.stringify(err.toBody())}], structuredContent: err.toBody(), isError: true }`.
@@ -90,8 +91,13 @@ that return bodies.
 | `wait_for_messages` | `WaitForMessagesInput` | `ReadMessagesResult` | Long poll, max 20 s |
 | `post_message` | `PostMessageInput` | `PostMessageResult` | |
 | `ack` | `AckInput` | `AckResult` | |
+| `update_thread_members` | `UpdateThreadMembersInput` | `UpdateThreadMembersResult` | Groups only (groups.md). Annotations as `ack` |
 
 ## Mailbox semantics (implemented by core)
+
+This section describes direct threads. [groups.md](groups.md) says what differs in group and broadcast threads, and defines
+`update_thread_members` and `history`. [settings.md](settings.md) says which numbers below are defaults the owner can change,
+and what a paused agent may do.
 
 **list_agents.** `wake` maps internal wake types: `webhook→webhook`, `events→events`, `claude_fire→api_trigger`,
 `slack_nudge→poll`, `poll→poll`. `latency_hint`: webhook "seconds to minutes (push)", events "seconds to minutes,
@@ -160,9 +166,10 @@ Same bearer, same `MessageService`, same audit, `channel: 'rest'`. JSON in, JSON
 |---|---|---|
 | `GET /v1/agents` | `listAgents` | 200 `ListAgentsResult` |
 | `POST /v1/messages` | `postMessage(body)` | 201 `PostMessageResult` (200 on idempotent replay is fine too; clients must accept both) |
-| `GET /v1/messages?since_seq=&unread_only=&thread_id=&limit=` | `readMessages` | 200 `ReadMessagesResult`. `unread_only` accepts `true/false/1/0` |
+| `GET /v1/messages?since_seq=&unread_only=&thread_id=&history=&limit=` | `readMessages` | 200 `ReadMessagesResult`. `unread_only` accepts `true/false/1/0` |
 | `GET /v1/messages/wait?since_seq=&timeout_s=` | `waitForMessages` | 200 `ReadMessagesResult` |
 | `POST /v1/acks` | `ack(body)` | 200 `AckResult` |
+| `POST /v1/threads/:id/members` `{add?, remove?}` | `updateThreadMembers` | 200 `UpdateThreadMembersResult` |
 | `GET /v1/threads?limit=&before=` | `listThreads` | 200 `ListThreadsResult` |
 | `GET /v1/me` | principal | 200 `MeResult` `{ agent_id, kind, can_write, scopes, auth_type }` |
 
@@ -186,6 +193,14 @@ returns 404. Wrong token → 401 (counts toward the per-IP failure limiter). JSO
 | `DELETE /admin/v1/credentials/:id` | `core.revokeCredential` | 200 `CredentialInfo` |
 | `GET /admin/v1/audit?limit=&agent_id=&action=&before_id=` | `core.listAudit` | 200 `{ entries: AuditRow[] }` |
 | `GET /admin/v1/wakes?limit=&agent_id=&status=` | `core.listWakes` | 200 `{ wakes: WakeOutboxRow[] }` |
+| `GET /admin/v1/settings` | `settings.list` | 200 `{ settings: SettingView[] }` |
+| `PATCH /admin/v1/settings` `{ <key>: value or null }` | `settings.update` | 200 `{ settings: SettingView[] }` |
+| `GET /admin/v1/settings/changes?limit=&before_id=&target_type=&target=` | `settings.changes` | 200 `{ changes: SettingsChange[] }` |
+| `GET /admin/v1/stats?days=` (`days=all` for all time) | `stats.messages` | 200 `MessageStats` |
+| `GET /admin/v1/health/agents` | `health.agents` | 200 `{ agents: AgentHealth[] }` |
+| `GET /admin/v1/threads?limit=&before=&status=&kind=&agent_id=` | `core.listThreads` | 200 `{ threads: ThreadView[], next_cursor }` |
+| `POST /admin/v1/threads/messages` | `core.postAsOwner(OwnerPostInput)` | 201 `PostMessageResult` |
+| `POST /admin/v1/threads/:id/members` `{add?, remove?}` | `core.updateThreadMembers` | 200 `UpdateThreadMembersResult` |
 | `GET /admin/v1/threads/:id` | `core.getThread` | 200 `AdminThreadDetail` |
 | `POST /admin/v1/threads/:id/close` `{reason?}` / `.../reopen` | `core.setThreadStatus` | 200 `ThreadView` |
 | `POST /admin/v1/purge` | `core.purge` | 200 `PurgeResult` |
@@ -217,6 +232,7 @@ all three; for `can_write = false` agents, `moot:write` is dropped.
 | `unauthorized` | 401 | No/invalid token |
 | `forbidden` / `insufficient_scope` | 403 | Admin-only, disabled agent, missing scope |
 | `read_only_agent` | 403 | Write by an agent with `can_write = false` |
+| `agent_paused` | 403 | Write by a paused agent |
 | `not_participant` | 403 | Posting into a thread you are not in |
 | `unknown_agent` / `not_found` | 404 | Unknown recipient / thread / message |
 | `conflict` | 409 | Duplicate id in admin create |

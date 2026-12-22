@@ -96,6 +96,7 @@ per-agent advisory locks.
 Core inserts `wake_outbox` rows with `status = 'pending'`, `next_attempt_at = now()`. The dispatcher owns all later
 changes. Per pass, for each agent with due rows (`status IN ('pending','failed') AND next_attempt_at <= now`):
 
+0. A paused agent, or every non-human one while the `paused` setting is on: leave its rows `pending` (settings.md, "Pause").
 1. Load the agent (`AgentDirectory.get`). Disabled agent, or `wake_type = 'poll'` → mark rows `skipped`.
 2. Rows whose `intent` is in `wake_skip_intents` → `skipped` (e.g. Grok skips `info`).
 3. Rows whose delivery is already read (`delivered_at IS NOT NULL`) or acked → `skipped` (nothing to wake for).
@@ -109,7 +110,7 @@ changes. Per pass, for each agent with due rows (`status IN ('pending','failed')
    `next_attempt_at = now + backoff`, `last_error`, `last_status`; audit `wake.failed`. Permanent failure or attempts
    exhausted → `dead`; audit `wake.dead`; notify owner (`wake_failed`, dedupe `dead:<agent>:<date>`).
 
-Backoff: 30 s, 2 min, 10 min, 30 min, 2 h, then dead (6 attempts). 429 with `Retry-After` → that delay (and it does not
+Backoff: 30 s, 2 min, 10 min, 30 min, 2 h, then dead (6 attempts; the `wake_max_attempts` setting changes it, repeating the last delay). 429 with `Retry-After` → that delay (and it does not
 consume an attempt more than once per hour). Non-retryable: 400, 401, 403, 404, 410, 413, 422 (dead immediately); a
 redirect is non-retryable. 408, 409, 425, 429, 5xx, network errors and timeouts are transient.
 
@@ -172,7 +173,7 @@ Default debounce 1800 s, daily cap 12.
 
 ## Monitors (run by the dispatcher each pass, cheap queries)
 
-- **Wake with no read**: deliveries with `woken_at < now - config.wakeNoReadAlertSeconds` (default 2 h),
+- **Wake with no read**: deliveries with `woken_at < now - settings.wake_no_read_alert_seconds` (default 2 h),
   `delivered_at IS NULL`, `acked_at IS NULL`, `wake_alerted_at IS NULL` → set `wake_alerted_at`, one owner notification per
   agent per day (`wake_no_read`, dedupe `noread:<agent>:<date>`), text names the agent, count and oldest seq.
 - Subscription cleanup (expired + 7 days → delete).

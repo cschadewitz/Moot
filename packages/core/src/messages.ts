@@ -26,6 +26,10 @@ import {
   type ReadMessagesResult,
   type RequestContext,
   type Scope,
+  type SettingsService,
+  type ThreadKind,
+  type UpdateThreadMembersInput,
+  type UpdateThreadMembersResult,
   type WaitForMessagesInput,
   type WakeType
 } from '@moot/shared';
@@ -54,6 +58,7 @@ export interface MessageServiceDeps {
   logger: Logger;
   audit: AuditLog;
   notifier: Notifier;
+  settings: SettingsService;
   /** Polling interval of wait_for_messages when LISTEN is unavailable (ms). Default 1000. */
   pollIntervalMs?: number;
   /** Safety re-check interval of wait_for_messages while LISTEN is active (ms). Default 5000. */
@@ -83,13 +88,15 @@ function latencyHint(row: AgentRow): string {
   }
 }
 
-function toAgentView(row: AgentRow): AgentView {
+function toAgentView(row: AgentRow, allPaused: boolean): AgentView {
   const v: AgentView = {
     id: row.id,
     name: row.display_name,
     provider: row.provider,
     kind: row.kind,
     can_write: row.can_write,
+    can_broadcast: row.can_broadcast,
+    paused: row.paused_at !== null || (allPaused && row.kind !== 'human' && row.id !== SYSTEM_AGENT_ID),
     wake: PUBLIC_WAKE[row.wake_type],
     latency_hint: latencyHint(row)
   };
@@ -196,6 +203,9 @@ interface ReadRow {
   source: MessageSource;
   subject: string | null;
   recipients: string[];
+  thread_kind: ThreadKind;
+  mentions: string[];
+  expects_reply: boolean;
 }
 
 export function toMessageView(r: ReadRow): MessageView {
@@ -210,6 +220,9 @@ export function toMessageView(r: ReadRow): MessageView {
     created_at: isoReq(r.created_at),
     source: r.source,
     untrusted: true,
+    thread_kind: r.thread_kind,
+    mentions: r.mentions,
+    expects_reply: r.expects_reply,
     acked: r.acked_at !== null
   };
   if (r.subject !== null) v.subject = r.subject;
@@ -288,7 +301,7 @@ export function createMessageService(deps: MessageServiceDeps): MessageService {
   async function readInternal(agentId: string, f: ReadFilter): Promise<ReadMessagesResult> {
     const r = await db.query<ReadRow>(
       `SELECT d.seq, d.acked_at, m.id, m.thread_id, m.from_agent, m.body, m.intent, m.in_reply_to, m.hop,
-              m.created_at, m.source, t.subject,
+              m.created_at, m.source, m.mentions, d.expects_reply, t.subject, t.kind AS thread_kind,
               ARRAY(SELECT d2.agent_id FROM deliveries d2 WHERE d2.message_id = m.id ORDER BY d2.agent_id) AS recipients
          FROM deliveries d
          JOIN messages m ON m.id = d.message_id
@@ -400,6 +413,7 @@ export function createMessageService(deps: MessageServiceDeps): MessageService {
     }
 
     const isHuman = sender.kind === 'human';
+    const settings = await deps.settings.get();
     const outcome = await db.transaction<PostOutcome>(async (tx) => {
       // Serializes this sender's posts: idempotency and the hourly count are race-free.
       await lockSender(tx, sender.id);
@@ -418,7 +432,7 @@ export function createMessageService(deps: MessageServiceDeps): MessageService {
           const rest = [...set].filter((id) => !ordered.includes(id)).sort();
           return {
             type: 'ok',
-            result: { message_id: orig.id, thread_id: orig.thread_id, seq: Number(orig.seq), hop: orig.hop, delivered_to: [...ordered, ...rest] }
+            result: { message_id: orig.id, thread_id: orig.thread_id, seq: Number(orig.seq), hop: orig.hop, delivered_to: [...ordered, ...rest], thread_kind: 'direct', mentioned: [] }
           };
         }
       }
@@ -524,7 +538,7 @@ export function createMessageService(deps: MessageServiceDeps): MessageService {
         threadId = await insertThread(tx, {
           subject: p.subject ?? null,
           createdBy: sender.id,
-          maxHops: LIMITS.maxHops,
+          maxHops: settings.max_hops,
           participants: [sender.id, ...recipients]
         });
       }
@@ -545,7 +559,7 @@ export function createMessageService(deps: MessageServiceDeps): MessageService {
       if (!inserted) throw new MootError('conflict', 'A message with this idempotency_key is being posted; retry');
       return {
         type: 'ok',
-        result: { message_id: inserted.id, thread_id: threadId, seq: inserted.seq, hop, delivered_to: recipients }
+        result: { message_id: inserted.id, thread_id: threadId, seq: inserted.seq, hop, delivered_to: recipients, thread_kind: 'direct', mentioned: [] }
       };
     });
 
@@ -595,7 +609,8 @@ export function createMessageService(deps: MessageServiceDeps): MessageService {
       return audited(ctx, 'agents.list', async () => {
         requireScope(ctx, 'moot:read');
         const r = await db.query<AgentRow>(`SELECT * FROM agents WHERE status = 'active' ORDER BY id`);
-        return { agents: r.rows.map(toAgentView) };
+        const { paused } = await deps.settings.get();
+        return { agents: r.rows.map((row) => toAgentView(row, paused)) };
       });
     },
 
@@ -709,6 +724,10 @@ export function createMessageService(deps: MessageServiceDeps): MessageService {
         );
         return { acked: r.rowCount };
       });
+    },
+
+    async updateThreadMembers(_ctx: RequestContext, _input: UpdateThreadMembersInput): Promise<UpdateThreadMembersResult> {
+      throw new MootError('unavailable', 'Group threads are not available yet');
     }
   };
 }

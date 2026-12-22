@@ -1,7 +1,10 @@
-import { eventIdFor, newMessageId, newThreadId, type Intent, type MessageSource, type Queryable } from '@moot/shared';
-import { lockSeq } from './util.js';
+import { eventIdFor, newMessageId, newThreadId, type Intent, type MessageSource, type Queryable, type ThreadKind } from '@moot/shared';
+import { SYSTEM_AGENT_ID } from './agents.js';
+import { lockSeq, utf8Bytes } from './util.js';
 
 export interface NewThread {
+  /** Default direct. */
+  kind?: ThreadKind;
   subject: string | null;
   createdBy: string;
   maxHops: number;
@@ -12,9 +15,9 @@ export interface NewThread {
 export async function insertThread(tx: Queryable, t: NewThread): Promise<string> {
   const id = newThreadId();
   await tx.query(
-    `INSERT INTO threads (id, subject, created_by, max_hops, created_at, last_message_at)
-     VALUES ($1, $2, $3, $4, clock_timestamp(), clock_timestamp())`,
-    [id, t.subject, t.createdBy, t.maxHops]
+    `INSERT INTO threads (id, subject, created_by, max_hops, kind, created_at, last_message_at)
+     VALUES ($1, $2, $3, $4, $5, clock_timestamp(), clock_timestamp())`,
+    [id, t.subject, t.createdBy, t.maxHops, t.kind ?? 'direct']
   );
   await tx.query(
     `INSERT INTO thread_participants (thread_id, agent_id)
@@ -33,8 +36,12 @@ export interface NewMessage {
   hop: number;
   source: MessageSource;
   idempotencyKey: string | null;
-  /** Recipient ids (never the sender). One delivery and one wake_outbox row each. */
+  /** Recipient ids (never the sender). One delivery row each. */
   recipients: string[];
+  /** Recipients to wake: one wake_outbox row each. Default: all of them. */
+  wake?: string[];
+  /** Recipients the body @mentions (group and broadcast threads). */
+  mentions?: string[];
 }
 
 export interface InsertedMessage {
@@ -55,30 +62,32 @@ export async function insertMessage(tx: Queryable, m: NewMessage): Promise<Inser
   await lockSeq(tx);
   const id = newMessageId();
   const ins = await tx.query<{ seq: number; created_at: Date }>(
-    `INSERT INTO messages (id, thread_id, from_agent, body, intent, in_reply_to, hop, source, idempotency_key, created_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, clock_timestamp())
+    `INSERT INTO messages (id, thread_id, from_agent, body, intent, in_reply_to, hop, source, idempotency_key, body_bytes, mentions, created_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, clock_timestamp())
      ON CONFLICT (from_agent, idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING
      RETURNING seq, created_at`,
-    [id, m.threadId, m.from, m.body, m.intent, m.inReplyTo, m.hop, m.source, m.idempotencyKey]
+    [id, m.threadId, m.from, m.body, m.intent, m.inReplyTo, m.hop, m.source, m.idempotencyKey, utf8Bytes(m.body), m.mentions ?? []]
   );
   const row = ins.rows[0];
   if (!row) return null;
   const recipients = m.recipients;
+  const wake = m.wake ? recipients.filter((a) => m.wake!.includes(a)) : recipients;
+  const wantsReply = m.intent !== 'info' && m.from !== SYSTEM_AGENT_ID;
   await tx.query(
     `INSERT INTO thread_participants (thread_id, agent_id)
      SELECT $1, a FROM unnest($2::text[]) AS a ON CONFLICT DO NOTHING`,
     [m.threadId, recipients]
   );
   await tx.query(
-    `INSERT INTO deliveries (message_id, agent_id, seq, thread_id, created_at)
-     SELECT $1, a, $2, $3, $4 FROM unnest($5::text[]) AS a`,
-    [id, row.seq, m.threadId, row.created_at, recipients]
+    `INSERT INTO deliveries (message_id, agent_id, seq, thread_id, created_at, wake_requested, expects_reply)
+     SELECT $1, a, $2, $3, $4, a = ANY($6::text[]), $7::boolean AND a = ANY($6::text[]) FROM unnest($5::text[]) AS a`,
+    [id, row.seq, m.threadId, row.created_at, recipients, wake, wantsReply]
   );
   await tx.query(
     `INSERT INTO wake_outbox (agent_id, message_id, seq, thread_id, intent, event_id, status, next_attempt_at)
      SELECT u.agent_id, $1, $2, $3, $4, u.event_id, 'pending', now()
      FROM unnest($5::text[], $6::text[]) AS u(agent_id, event_id)`,
-    [id, row.seq, m.threadId, m.intent, recipients, recipients.map((a) => eventIdFor(id, a))]
+    [id, row.seq, m.threadId, m.intent, wake, wake.map((a) => eventIdFor(id, a))]
   );
   await tx.query(`UPDATE threads SET last_message_at = GREATEST(last_message_at, $2) WHERE id = $1`, [m.threadId, row.created_at]);
   await tx.query(`SELECT pg_notify('moot_message', a) FROM unnest($1::text[]) AS a`, [recipients]);

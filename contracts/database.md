@@ -13,12 +13,16 @@ The design doc chose D1; Postgres replaces it (see decisions.md). The data model
 | `credentials` | core | core |
 | `threads`, `thread_participants`, `messages` | core | core; ingest may read `threads`/`thread_participants`/`messages`/`deliveries` for thread routing (SELECT only); delivery may read `messages.from_agent` for a wake's `from` (SELECT only, never bodies) |
 | `deliveries` | core (insert, `delivered_at`, `acked_at`, `pending_alerted_at`); delivery (`woken_at`, `wake_alerted_at`) | core, delivery. Core's pending-24h alert covers deliveries never read and never acked (`delivered_at IS NULL AND acked_at IS NULL`), so an agent that reads but cannot ack (Dot) does not trigger it |
-| `wake_outbox` | core (INSERT one `pending` row per delivery, same transaction as the post); delivery (all updates) | delivery; core admin (`listWakes`, SELECT only) and core retention (DELETE rows older than the body retention) |
+| `wake_outbox` | core (INSERT one `pending` row per delivery that wakes its recipient, same transaction as the post); delivery (all updates) | delivery; core admin (`listWakes`, SELECT only) and core retention (DELETE rows older than the body retention) |
 | `audit_log` | core (`AuditLog`) | core admin |
 | `owner_notifications` | core (`Notifier`) | core |
 
 The system agent `moot` (kind `service`) is seeded by `0001`. It is the sender of owner notifications and
 must never be deleted or given credentials by default.
+
+`0006_groups_settings.sql` is lead-owned: thread kinds, mentions, message sizes, pause and broadcast switches, `settings` and
+`settings_changes` (both written and read by core only). It only adds columns with defaults, tables and an index, so a server
+built before it keeps working while the new one rolls out.
 
 `0005_shared_indexes.sql` is lead-owned like `0001`: shared indexes on shared tables (today
 `deliveries_woken_unread_idx` for delivery's wake-no-read monitor).

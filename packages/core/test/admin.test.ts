@@ -249,7 +249,7 @@ describe('audit, wakes and threads', () => {
     expect(detail.messages).toHaveLength(2);
     expect(detail.messages[0]).toMatchObject({ id: p.message_id, from: 'grok', to: ['duet', 'owner'], body: 'hello', subject: 'S', untrusted: true });
     expect(detail.messages[0]!.recipients.find((x) => x.agent_id === 'owner')!.delivered_at).not.toBeNull();
-    expect(detail.messages[0]!.recipients.find((x) => x.agent_id === 'duet')).toEqual({ agent_id: 'duet', delivered_at: null, acked_at: null, woken_at: null });
+    expect(detail.messages[0]!.recipients.find((x) => x.agent_id === 'duet')).toEqual({ agent_id: 'duet', delivered_at: null, acked_at: null, woken_at: null, expects_reply: true });
     expect(detail.messages[1]).toMatchObject({ id: r.message_id, in_reply_to: p.message_id, intent: 'reply' });
     await expectMootError(env.core.admin.getThread(ctx, 'thr_nope'), 'not_found');
 

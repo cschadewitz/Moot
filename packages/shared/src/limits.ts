@@ -8,6 +8,8 @@ export const LIMITS = {
   postsPerHour: 20,
   /** Max recipients on one post. */
   maxRecipients: 10,
+  /** Max members of a group thread. */
+  maxGroupMembers: 50,
   /** read_messages default and max page size. */
   readDefaultLimit: 20,
   readMaxLimit: 50,

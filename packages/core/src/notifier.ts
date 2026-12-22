@@ -1,4 +1,4 @@
-import { LIMITS, type AuditLog, type Db, type Logger, type MootConfig, type NotificationKind, type Notifier } from '@moot/shared';
+import { type AuditLog, type Db, type Logger, type MootConfig, type NotificationKind, type Notifier, type SettingsService } from '@moot/shared';
 import { SYSTEM_AGENT_ID } from './agents.js';
 import { insertMessage, insertThread } from './store.js';
 import { lockSender } from './util.js';
@@ -11,11 +11,12 @@ import { lockSender } from './util.js';
  * `text` must be built from ids and counts only: the recipient is an AI agent, so untrusted text
  * (message bodies, subjects) must never be forwarded through an alert.
  */
-export function createNotifier(db: Db, config: MootConfig, logger: Logger, audit: AuditLog): Notifier {
+export function createNotifier(db: Db, config: MootConfig, logger: Logger, audit: AuditLog, settings: SettingsService): Notifier {
   return {
     async notifyOwner(kind: NotificationKind, text: string, opts?: { dedupeKey?: string }): Promise<void> {
       try {
         const target = config.notifyAgentId;
+        const { max_hops } = await settings.get();
         const outcome = await db.transaction(async (tx) => {
           if (opts?.dedupeKey) {
             const claim = await tx.query(
@@ -37,7 +38,7 @@ export function createNotifier(db: Db, config: MootConfig, logger: Logger, audit
           const threadId = await insertThread(tx, {
             subject: `Moot alert: ${kind}`,
             createdBy: SYSTEM_AGENT_ID,
-            maxHops: LIMITS.maxHops,
+            maxHops: max_hops,
             participants: [SYSTEM_AGENT_ID, target]
           });
           const msg = await insertMessage(tx, {

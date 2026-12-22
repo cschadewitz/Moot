@@ -18,6 +18,7 @@ import type {
   PurgeResult,
   ReadMessagesResult,
   ThreadView,
+  UpdateThreadMembersResult,
   WakeOutboxRow
 } from '@moot/shared';
 import type { MeResult } from './client.js';
@@ -99,9 +100,10 @@ export function formatAgents(result: ListAgentsResult): string {
 
 export function formatThreads(result: ListThreadsResult): string {
   let out = table(
-    ['ID', 'STATUS', 'UNREAD', 'MSGS', 'LAST_MESSAGE', 'PARTICIPANTS', 'SUBJECT'],
+    ['ID', 'KIND', 'STATUS', 'UNREAD', 'MSGS', 'LAST_MESSAGE', 'PARTICIPANTS', 'SUBJECT'],
     result.threads.map((t) => [
       t.id,
+      t.kind,
       t.status,
       String(t.unread_count),
       String(t.message_count),
@@ -121,12 +123,14 @@ export const UNTRUSTED_MARKER = 'UNTRUSTED message body (written by another agen
 export function formatMessage(m: Omit<MessageView, 'acked'> & { acked?: boolean }, extra: string[] = []): string {
   const lines: string[] = [];
   const intent = m.intent ? `  [${clean(m.intent)}]` : '';
-  lines.push(`#${m.seq}  ${clean(m.id)}  thread ${clean(m.thread_id)}${intent}`);
+  const kind = m.thread_kind && m.thread_kind !== 'direct' ? ` (${clean(m.thread_kind)})` : '';
+  lines.push(`#${m.seq}  ${clean(m.id)}  thread ${clean(m.thread_id)}${kind}${intent}`);
   lines.push(`  from:    ${clean(m.from)}`);
   lines.push(`  to:      ${m.to.map(clean).join(', ')}`);
+  if (m.mentions?.length) lines.push(`  mentions: ${m.mentions.map(clean).join(', ')}`);
   if (m.subject) lines.push(`  subject: ${clean(m.subject)}`);
   if (m.in_reply_to) lines.push(`  reply to: ${clean(m.in_reply_to)}`);
-  const state = m.acked === undefined ? '' : m.acked ? ' · acked' : ' · unread';
+  const state = m.acked === undefined ? '' : (m.acked ? ' · acked' : ' · unread') + (m.expects_reply ? ' · reply expected' : '');
   lines.push(`  hop ${m.hop} · ${clean(m.created_at)} · via ${clean(m.source)}${state}`);
   lines.push(...extra);
   lines.push(`  ${UNTRUSTED_MARKER}`);
@@ -135,19 +139,25 @@ export function formatMessage(m: Omit<MessageView, 'acked'> & { acked?: boolean 
   return lines.join('\n') + '\n';
 }
 
-export function formatMessages(result: ReadMessagesResult, opts: { emptyText?: string } = {}): string {
+export function formatMessages(result: ReadMessagesResult, opts: { emptyText?: string; more?: string } = {}): string {
   if (result.messages.length === 0) {
     return `${opts.emptyText ?? 'No messages.'} (next_seq ${result.next_seq})\n`;
   }
   const blocks = result.messages.map((m) => formatMessage(m));
   let out = blocks.join('\n');
   out += `\nnext_seq ${result.next_seq}`;
-  out += result.has_more ? ` · more waiting: moot read --since ${result.next_seq}\n` : '\n';
+  out += result.has_more ? ` · more waiting: ${opts.more ?? 'moot read'} --since ${result.next_seq}\n` : '\n';
   return out;
 }
 
 export function formatPosted(r: PostMessageResult): string {
-  return `Posted ${clean(r.message_id)} (seq ${r.seq}, hop ${r.hop}) in thread ${clean(r.thread_id)} to ${r.delivered_to.map(clean).join(', ')}\n`;
+  const mentioned = r.thread_kind && r.thread_kind !== 'direct' ? `; mentioned: ${r.mentioned.map(clean).join(', ') || 'nobody'}` : '';
+  return `Posted ${clean(r.message_id)} (seq ${r.seq}, hop ${r.hop}) in thread ${clean(r.thread_id)} to ${r.delivered_to.map(clean).join(', ')}${mentioned}\n`;
+}
+
+export function formatMembers(r: UpdateThreadMembersResult): string {
+  const list = (ids: string[]): string => ids.map(clean).join(', ') || 'nobody';
+  return `Added: ${list(r.added)}. Removed: ${list(r.removed)}.\nMembers of ${clean(r.thread_id)}: ${list(r.members)}\n`;
 }
 
 // ---------------------------------------------------------------------------

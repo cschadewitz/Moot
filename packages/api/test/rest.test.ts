@@ -60,6 +60,8 @@ describe('REST endpoints', () => {
       ['unread_only=1', { unread_only: true }],
       ['unread_only=0', { unread_only: false }],
       ['unread_only=TRUE', { unread_only: true }],
+      ['thread_id=thr_1&history=true', { thread_id: 'thr_1', history: true }],
+      ['thread_id=thr_1&history=0', { thread_id: 'thr_1', history: false }],
       ['since_seq=&unread_only=&thread_id=&limit=', {}],
       ['', {}]
     ];
@@ -71,7 +73,7 @@ describe('REST endpoints', () => {
 
   it('GET /v1/messages rejects bad query values with 400 invalid_request', async () => {
     const h = makeHarness();
-    for (const q of ['since_seq=abc', 'since_seq=-1', 'since_seq=1.5', 'limit=0', 'limit=201', 'unread_only=maybe']) {
+    for (const q of ['since_seq=abc', 'since_seq=-1', 'since_seq=1.5', 'limit=0', 'limit=201', 'unread_only=maybe', 'history=maybe']) {
       const r = await http(h.app, 'GET', `/v1/messages?${q}`);
       expect(r.status, q).toBe(400);
       expect(r.json.error.code).toBe('invalid_request');
@@ -104,9 +106,35 @@ describe('REST endpoints', () => {
       thread_id: 'thr_01JABCDEFGHJKMNPQRSTVWXYZ1',
       seq: 7,
       hop: 0,
-      delivered_to: ['duet']
+      delivered_to: ['duet'],
+      thread_kind: 'direct',
+      mentioned: []
     });
     expect(h.messages.last()).toMatchObject({ method: 'postMessage', ctx: { channel: 'rest' }, args: [{ to: 'duet', body: 'hello', intent: 'info' }] });
+  });
+
+  it('POST /v1/messages starts a broadcast and posts in a thread without `to`', async () => {
+    const h = makeHarness();
+    for (const body of [{ thread_kind: 'broadcast', subject: 'S', body: '@duet hi' }, { thread_id: 'thr_1', body: 'hi' }]) {
+      expect((await http(h.app, 'POST', '/v1/messages', { body })).status).toBe(201);
+      expect(h.messages.last().args[0]).toEqual(body);
+    }
+  });
+
+  it('POST /v1/threads/:id/members changes the thread in the path', async () => {
+    const h = makeHarness();
+    const r = await http(h.app, 'POST', '/v1/threads/thr_1/members', { body: { thread_id: 'thr_other', add: ['duet'], remove: ['dot'] } });
+    expect(r.status).toBe(200);
+    expect(r.json).toEqual({ thread_id: 'thr_1', members: ['grok', 'duet'], added: ['duet'], removed: ['dot'] });
+    expect(h.messages.last()).toMatchObject({ method: 'updateThreadMembers', ctx: { channel: 'rest' }, args: [{ thread_id: 'thr_1', add: ['duet'], remove: ['dot'] }] });
+
+    const calls = h.messages.calls.length;
+    for (const body of [{}, { add: 'duet' }, { add: [7] }, { add: Array.from({ length: 51 }, (_, i) => `a${i}`) }]) {
+      expect((await http(h.app, 'POST', '/v1/threads/thr_1/members', { body })).status).toBe(400);
+    }
+    const denied = await http(h.app, 'POST', '/v1/threads/thr_1/members', { token: TOKENS.dot, body: { add: ['duet'] } });
+    expect(denied.json.error.code).toBe('read_only_agent');
+    expect(h.messages.calls).toHaveLength(calls);
   });
 
   it('POST /v1/messages rejects invalid JSON, non-objects, bad fields and bodies over 64 KiB', async () => {

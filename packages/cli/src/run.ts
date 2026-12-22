@@ -4,12 +4,12 @@
  */
 import { readFileSync } from 'node:fs';
 import { Command, CommanderError, InvalidArgumentError, Option } from 'commander';
-import type { CreateAgentInput, Intent, PostMessageInput, Scope, UpdateAgentInput, WakeConfigInput } from '@moot/shared';
+import type { CreateAgentInput, Intent, PostMessageInput, Scope, ThreadKind, UpdateAgentInput, WakeConfigInput } from '@moot/shared';
 import { MootAdminClient, type UpdateIngestSourceInput } from './admin-client.js';
 import { ApplyAbortedError, applySeed, parseSeed, resolveSeedSecrets, type ApplyReport } from './apply.js';
 import { MootClient } from './client.js';
 import { defaultConfigPath, readConfigFile, resolveConfig, type CliConfigFile } from './config.js';
-import { AGENT_KIND_VALUES, INGEST_KIND_VALUES, INTENT_VALUES, SCOPE_VALUES, WAKE_TYPE_VALUES } from './constants.js';
+import { AGENT_KIND_VALUES, INGEST_KIND_VALUES, INTENT_VALUES, SCOPE_VALUES, THREAD_KIND_VALUES, WAKE_TYPE_VALUES } from './constants.js';
 import { EXIT, MootApiError, MootNetworkError, UsageError } from './errors.js';
 import * as fmt from './format.js';
 import { isRecord } from './http.js';
@@ -230,16 +230,20 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
     .option('--since <seq>', 'only messages with seq greater than this', intOpt(0))
     .option('--all', 'include messages you already acked')
     .option('--thread <id>', 'only this thread')
+    .option('--history', 'with --thread: the whole thread, including your own messages and those from before you joined the group')
     .option('--limit <n>', 'messages per call (server max 50)', intOpt(1))
-    .action(async (o: { since?: number; all?: boolean; thread?: string; limit?: number }, cmd: Command) => {
+    .action(async (o: { since?: number; all?: boolean; thread?: string; history?: boolean; limit?: number }, cmd: Command) => {
       const g = globals(cmd);
+      if (o.history && o.thread === undefined) throw new UsageError('--history needs --thread <id>');
       const r = await participant(g).readMessages({
         since_seq: o.since,
         unread_only: o.all ? false : undefined,
         thread_id: o.thread,
+        history: o.history,
         limit: o.limit
       });
-      print(g, r, () => fmt.formatMessages(r));
+      const more = o.history ? `moot read --thread ${fmt.clean(o.thread)} --history` : undefined;
+      print(g, r, () => fmt.formatMessages(r, { more }));
     });
 
   sub(program, 'wait', 'Wait for new unread messages (long poll, up to 20 s; GET /v1/messages/wait)', PARTICIPANT)
@@ -253,8 +257,9 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
 
   sub(program, 'post', 'Post a message (POST /v1/messages)', PARTICIPANT)
     .argument('[body...]', 'message text, or - to read it from stdin')
-    .option('--to <agents>', 'recipient agent id(s); comma-separated or repeated', listOpt)
+    .option('--to <agents>', 'recipient agent id(s), or the members of a new group; comma-separated or repeated. Leave out in a group or broadcast', listOpt)
     .option('--thread <id>', 'post into an existing thread')
+    .addOption(new Option('--kind <kind>', 'kind of the new thread (default direct); in a group or broadcast only an @agent-id in the text wakes that agent').choices(THREAD_KIND_VALUES))
     .option('--subject <text>', 'subject of a new thread')
     .addOption(new Option('--intent <intent>', 'message intent').choices(INTENT_VALUES))
     .option('--reply-to <message-id>', 'the message this replies to (intent defaults to reply)')
@@ -262,17 +267,22 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
     .action(
       async (
         bodyParts: string[],
-        o: { to?: string[]; thread?: string; subject?: string; intent?: Intent; replyTo?: string; idempotencyKey?: string },
+        o: { to?: string[]; thread?: string; kind?: ThreadKind; subject?: string; intent?: Intent; replyTo?: string; idempotencyKey?: string },
         cmd: Command
       ) => {
         const g = globals(cmd);
-        if (!o.to || o.to.length === 0) throw new UsageError('--to is required (one or more agent ids)');
+        const to = o.to?.length ? o.to : undefined;
+        // In an existing thread the server knows the kind, so it decides whether --to is missing.
+        if (!to && o.kind !== 'broadcast' && o.thread === undefined && o.replyTo === undefined) {
+          throw new UsageError('--to is required (one or more agent ids) unless you start a broadcast or post in a group or broadcast');
+        }
         let body: string;
         if (bodyParts.length === 1 && bodyParts[0] === '-') body = stripTrailingNewlines(await stdinOnce('the message body'));
         else if (bodyParts.length === 0) throw new UsageError('message body required: pass it as arguments, or - to read stdin');
         else body = bodyParts.join(' ');
         if (body.trim() === '') throw new UsageError('message body is empty');
-        const input: PostMessageInput = { to: o.to, body };
+        const input: PostMessageInput = { ...(to ? { to } : {}), body };
+        if (o.kind !== undefined) input.thread_kind = o.kind;
         if (o.thread !== undefined) input.thread_id = o.thread;
         if (o.subject !== undefined) input.subject = o.subject;
         if (o.intent !== undefined) input.intent = o.intent;
@@ -294,6 +304,17 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
         ...(o.upTo !== undefined ? { up_to_seq: o.upTo } : {})
       });
       print(g, r, () => `Acked ${r.acked} message${r.acked === 1 ? '' : 's'}.\n`);
+    });
+
+  sub(program, 'members', 'Add or remove members of a group thread (POST /v1/threads/:id/members)', PARTICIPANT)
+    .argument('<thread-id>', 'the group thread')
+    .option('--add <agents>', 'agent id(s) to add; comma-separated or repeated', listOpt)
+    .option('--remove <agents>', 'agent id(s) to remove; your own id leaves the group', listOpt)
+    .action(async (threadId: string, o: { add?: string[]; remove?: string[] }, cmd: Command) => {
+      const g = globals(cmd);
+      if (!o.add?.length && !o.remove?.length) throw new UsageError('give --add, --remove, or both');
+      const r = await participant(g).updateThreadMembers({ thread_id: threadId, add: o.add, remove: o.remove });
+      print(g, r, () => fmt.formatMembers(r));
     });
 
   // Admin commands --------------------------------------------------------------

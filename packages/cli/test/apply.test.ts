@@ -59,6 +59,7 @@ function installAdminFake(s: FakeServer, state: State): void {
       kind: b.kind,
       description: b.description ?? null,
       can_write: b.can_write ?? true,
+      can_broadcast: b.can_broadcast ?? true,
       limits: { ...base.limits, ...b.limits }
     });
     state.agents.set(b.id, a);
@@ -286,6 +287,20 @@ describe('admin apply: idempotency', () => {
     expect(writesOf(s.requests)).toEqual(['PATCH /admin/v1/agents/grok', 'PUT /admin/v1/agents/grok/wake']);
     expect(s.requests.find((q) => q.method === 'PATCH')!.body).toEqual({ display_name: 'Grok Bot', description: 'Howl', limits: { posts_per_hour: 30 } });
     expect(JSON.parse(r.stdout).agents).toEqual([{ id: 'grok', result: 'updated', wake: 'set' }]);
+  });
+
+  it('can_broadcast: sent on create and PATCHed only when it differs; paused is not a seed field', async () => {
+    const seed = (over: object) => JSON.stringify({ agents: [{ id: 'grok', display_name: 'Grok', provider: 'xai', kind: 'agent', paused: true, ...over }] });
+    const apply = async (over: object) => {
+      s.requests.length = 0;
+      expect((await run(['admin', 'apply', '-f', '-'], { env, stdin: seed(over) })).code).toBe(0);
+      return s.writes().map((r) => r.body);
+    };
+    expect(await apply({ can_broadcast: false })).toEqual([{ id: 'grok', display_name: 'Grok', provider: 'xai', kind: 'agent', can_broadcast: false }]);
+    expect(await apply({ can_broadcast: false })).toEqual([]);
+    expect(await apply({})).toEqual([]);
+    expect(await apply({ can_broadcast: true })).toEqual([{ can_broadcast: true }]);
+    expect((await run(['admin', 'apply', '-f', '-'], { env, stdin: seed({ can_broadcast: 'yes' }) })).code).toBe(1);
   });
 
   it('warns when the seed kind differs from the existing agent (kind cannot change)', async () => {

@@ -1,15 +1,21 @@
 import type {
   AdminAgentView,
+  AdminListThreadsQuery,
   AdminThreadDetail,
+  AgentHealth,
   AuditRow,
   CreateAgentInput,
   CreateIngestSourceInput,
   CredentialInfo,
   IngestSourceView,
   IssuedCredential,
+  ListThreadsResult,
+  MessageStats,
   OAuthClientView,
   PurgeResult,
   Scope,
+  SettingsChange,
+  SettingView,
   ThreadView,
   UpdateAgentInput,
   WakeConfigInput,
@@ -43,6 +49,13 @@ export interface WakesQuery {
   limit?: number;
   agent_id?: string;
   status?: string;
+}
+
+export interface SettingsChangesQuery {
+  limit?: number;
+  before_id?: number;
+  target_type?: 'setting' | 'agent';
+  target?: string;
 }
 
 const seg = (s: string): string => encodeURIComponent(s);
@@ -98,6 +111,32 @@ export class MootAdminClient {
     return this.#http.request('DELETE', `/admin/v1/credentials/${seg(credentialId)}`);
   }
 
+  // Settings, statistics, health --------------------------------------------
+
+  listSettings(): Promise<{ settings: SettingView[] }> {
+    return this.#http.request('GET', '/admin/v1/settings');
+  }
+
+  /** Change some settings; null resets a key to its default. Returns every setting. */
+  updateSettings(patch: Record<string, unknown>): Promise<{ settings: SettingView[] }> {
+    return this.#http.request('PATCH', '/admin/v1/settings', { body: patch });
+  }
+
+  listSettingsChanges(q: SettingsChangesQuery = {}): Promise<{ changes: SettingsChange[] }> {
+    return this.#http.request('GET', '/admin/v1/settings/changes', {
+      query: { limit: q.limit, before_id: q.before_id, target_type: q.target_type, target: q.target }
+    });
+  }
+
+  /** `days`: a number of days, or 'all' for all time (server default 30). */
+  getStats(days?: number | 'all'): Promise<MessageStats> {
+    return this.#http.request('GET', '/admin/v1/stats', { query: { days } });
+  }
+
+  listAgentHealth(): Promise<{ agents: AgentHealth[] }> {
+    return this.#http.request('GET', '/admin/v1/health/agents');
+  }
+
   // Audit, wakes, threads, purge ---------------------------------------------
 
   listAudit(q: AuditQuery = {}): Promise<{ entries: AuditRow[] }> {
@@ -108,6 +147,12 @@ export class MootAdminClient {
 
   listWakes(q: WakesQuery = {}): Promise<{ wakes: WakeOutboxRow[] }> {
     return this.#http.request('GET', '/admin/v1/wakes', { query: { limit: q.limit, agent_id: q.agent_id, status: q.status } });
+  }
+
+  listThreads(q: AdminListThreadsQuery = {}): Promise<ListThreadsResult> {
+    return this.#http.request('GET', '/admin/v1/threads', {
+      query: { limit: q.limit, before: q.before, status: q.status, kind: q.kind, agent_id: q.agent_id }
+    });
   }
 
   getThread(threadId: string): Promise<AdminThreadDetail> {

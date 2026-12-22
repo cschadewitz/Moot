@@ -7,6 +7,7 @@ import { z } from 'zod';
 import {
   LIMITS,
   MootError,
+  THREAD_KINDS,
   type AckInput,
   type AgentKind,
   type CreateAgentInput,
@@ -14,9 +15,11 @@ import {
   type IngestKind,
   type Intent,
   type ListThreadsInput,
+  type OwnerPostInput,
   type PostMessageInput,
   type ReadMessagesInput,
   type Scope,
+  type ThreadKind,
   type UpdateAgentInput,
   type WaitForMessagesInput,
   type WakeConfigInput,
@@ -139,6 +142,7 @@ export const CreateAgentSchema = z.object({
   kind: enumField(KIND_VALUES),
   description: nullableString().optional(),
   can_write: boolField().optional(),
+  can_broadcast: boolField().optional(),
   wake: WakeConfigSchema.optional(),
   limits: LimitsSchema.optional()
 });
@@ -148,7 +152,9 @@ export const UpdateAgentSchema = z.object({
   provider: stringField({ min: 1, max: 100 }).optional(),
   description: nullableString().optional(),
   can_write: boolField().optional(),
+  can_broadcast: boolField().optional(),
   status: enumField(['active', 'disabled'] as const).optional(),
+  paused: boolField().optional(),
   limits: LimitsSchema.optional()
 });
 
@@ -159,6 +165,24 @@ export const IssueCredentialSchema = z.object({
 
 export const CloseThreadSchema = z.object({
   reason: stringField({ max: 500 }).optional()
+});
+
+const agentIdList = () => z.array(recipient, typeError('a list of agent ids'));
+
+export const OwnerPostSchema = z.object({
+  thread_id: idField().optional(),
+  thread_kind: enumField(THREAD_KINDS as readonly [ThreadKind, ...ThreadKind[]]).optional(),
+  to: agentIdList().optional(),
+  /** The hard bound of the max_subject_chars setting; core applies the current value. */
+  subject: stringField({ max: 1000 }).optional(),
+  body: stringField({ min: 1 }),
+  idempotency_key: stringField({ min: 1, max: LIMITS.maxIdempotencyKeyChars }).optional()
+});
+
+/** Body of POST /admin/v1/threads/:id/members; the thread id comes from the path. */
+export const AdminThreadMembersSchema = z.object({
+  add: agentIdList().optional(),
+  remove: agentIdList().optional()
 });
 
 export const BindClientSchema = z.object({
@@ -220,5 +244,6 @@ export type _ValidationFits = [
   Assert<Fits<z.output<typeof CreateAgentSchema>, CreateAgentInput>>,
   Assert<Fits<z.output<typeof UpdateAgentSchema>, UpdateAgentInput>>,
   Assert<Fits<z.output<typeof WakeConfigSchema>, WakeConfigInput>>,
+  Assert<Fits<z.output<typeof OwnerPostSchema>, OwnerPostInput>>,
   Assert<Fits<z.output<typeof CreateIngestSourceSchema>, CreateIngestSourceInput>>
 ];

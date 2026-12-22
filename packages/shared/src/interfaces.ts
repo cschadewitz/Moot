@@ -194,6 +194,7 @@ export interface CreateAgentInput {
   kind: AgentKind;
   description?: string | null;
   can_write?: boolean;
+  can_broadcast?: boolean;
   wake?: WakeConfigInput;
   limits?: { posts_per_hour?: number; max_body_bytes?: number; max_recipients?: number };
 }

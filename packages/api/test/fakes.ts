@@ -6,6 +6,8 @@ import {
   type AckResult,
   type AdminAgentView,
   type AdminContext,
+  type AdminListThreadsQuery,
+  type AgentHealth,
   type AdminThreadDetail,
   type AuditEntry,
   type AuditLog,
@@ -15,6 +17,7 @@ import {
   type CreateIngestSourceInput,
   type CredentialInfo,
   type EventsService,
+  type HealthService,
   type IngestSourceAdmin,
   type IngestSourceView,
   type IssuedCredential,
@@ -22,10 +25,12 @@ import {
   type ListThreadsInput,
   type ListThreadsResult,
   type MessageService,
+  type MessageStats,
   type MessageView,
   type MootConfig,
   type OAuthClientAdmin,
   type OAuthClientView,
+  type OwnerPostInput,
   type PostMessageInput,
   type PostMessageResult,
   type Principal,
@@ -34,9 +39,16 @@ import {
   type ReadMessagesResult,
   type RequestContext,
   type Scope,
+  type SettingsChange,
+  type SettingsService,
+  type SettingView,
+  type StatsQuery,
+  type StatsService,
   type ThreadView,
   type TokenVerifier,
   type UpdateAgentInput,
+  type UpdateThreadMembersInput,
+  type UpdateThreadMembersResult,
   type WaitForMessagesInput,
   type WakeConfigInput,
   type WakeOutboxRow
@@ -218,7 +230,9 @@ export function adminAgent(id: string): AdminAgentView {
     kind: 'agent',
     description: null,
     can_write: true,
+    can_broadcast: true,
     status: 'active',
+    paused_at: null,
     wake: { type: 'poll', url: null, has_secret: false, secret_ref: null, debounce_s: 0, daily_cap: null, skip_intents: [] },
     limits: { posts_per_hour: 20, max_body_bytes: 16384, max_recipients: 10 },
     last_seen_at: null,
@@ -239,6 +253,18 @@ const CREDENTIAL: CredentialInfo = {
 };
 
 export class FakeCoreAdmin extends Recorder implements CoreAdmin {
+  async listThreads(ctx: AdminContext, q: AdminListThreadsQuery): Promise<{ threads: ThreadView[]; next_cursor: string | null }> {
+    this.rec('listThreads', ctx, q);
+    return { threads: [SAMPLE_THREAD], next_cursor: 'next' };
+  }
+  async postAsOwner(ctx: AdminContext, input: OwnerPostInput): Promise<PostMessageResult> {
+    this.rec('postAsOwner', ctx, input);
+    return { message_id: 'msg_owner', thread_id: input.thread_id ?? 'thr_new', seq: 9, hop: 0, delivered_to: ['grok'], thread_kind: 'direct', mentioned: [] };
+  }
+  async updateThreadMembers(ctx: AdminContext, input: UpdateThreadMembersInput): Promise<UpdateThreadMembersResult> {
+    this.rec('updateThreadMembers', ctx, input);
+    return { thread_id: input.thread_id, members: ['casey', 'grok'], added: input.add ?? [], removed: input.remove ?? [] };
+  }
   async listAgents(ctx: AdminContext): Promise<AdminAgentView[]> {
     this.rec('listAgents', ctx);
     return [adminAgent('grok')];
@@ -290,6 +316,55 @@ export class FakeCoreAdmin extends Recorder implements CoreAdmin {
   async purge(ctx: AdminContext): Promise<PurgeResult> {
     this.rec('purge', ctx);
     return { bodies_purged: 1, audit_rows_deleted: 2, outbox_rows_deleted: 3 };
+  }
+}
+
+export const SAMPLE_SETTING: SettingView = { key: 'max_hops', value: 8, default: 6, updated_at: '2026-12-15T10:00:00.000Z', updated_by: 'admin-token' };
+
+export class FakeSettings extends Recorder implements SettingsService {
+  async get(): Promise<never> {
+    throw new Error('the admin API does not read settings directly');
+  }
+  async list(ctx: AdminContext): Promise<SettingView[]> {
+    this.rec('list', ctx);
+    return [SAMPLE_SETTING];
+  }
+  async update(ctx: AdminContext, patch: Record<string, unknown>): Promise<SettingView[]> {
+    this.rec('update', ctx, patch);
+    return [SAMPLE_SETTING];
+  }
+  async changes(ctx: AdminContext, q: Record<string, unknown>): Promise<SettingsChange[]> {
+    this.rec('changes', ctx, q);
+    return [{ id: 3, ts: '2026-12-15T10:00:00.000Z', actor: 'admin-token', target_type: 'setting', target: 'max_hops', field: 'value', old_value: 6, new_value: 8 }];
+  }
+}
+
+export class FakeStats extends Recorder implements StatsService {
+  async messages(ctx: AdminContext, q: StatsQuery): Promise<MessageStats> {
+    this.rec('messages', ctx, q);
+    const size = { measured: 0, total_bytes: 0, avg_bytes: null, max_bytes: null };
+    const response = { replies: 0, avg_s: null, median_s: null, max_s: null, min_s: null };
+    return {
+      range: { from: null, to: '2026-12-15T10:00:00.000Z', days: q.days === undefined ? 30 : q.days },
+      all: { messages: 0, size, response },
+      agents: [],
+      threads: [],
+      thread_count: 0,
+      daily: []
+    };
+  }
+}
+
+export class FakeHealth extends Recorder implements HealthService {
+  async agents(ctx: AdminContext): Promise<AgentHealth[]> {
+    this.rec('agents', ctx);
+    return [
+      {
+        agent_id: 'grok', display_name: 'Grok Bot', kind: 'agent', status: 'active', paused: false, wake_type: 'webhook', last_seen_at: null,
+        unread: 0, waiting: 0, oldest_waiting_at: null, last_wake_at: null, wakes_pending: 0, wakes_retrying: 0, wakes_dead: 0,
+        last_wake_error: null, level: 'warning', reasons: ['Never seen.']
+      }
+    ];
   }
 }
 
@@ -363,6 +438,9 @@ export interface Harness {
   core: FakeCoreAdmin;
   oauth: FakeOAuthAdmin;
   ingest: FakeIngestAdmin;
+  settings: FakeSettings;
+  stats: FakeStats;
+  health: FakeHealth;
   logged: Array<{ level: string; msg: string; fields?: Record<string, unknown> }>;
 }
 
@@ -376,6 +454,9 @@ export function makeHarness(configOverrides: Partial<MootConfig> = {}): Harness 
   const core = new FakeCoreAdmin();
   const oauth = new FakeOAuthAdmin();
   const ingest = new FakeIngestAdmin();
+  const settings = new FakeSettings();
+  const stats = new FakeStats();
+  const health = new FakeHealth();
   const logged: Harness['logged'] = [];
   const logger = {
     ...silentLogger,
@@ -390,9 +471,9 @@ export function makeHarness(configOverrides: Partial<MootConfig> = {}): Harness 
     messages,
     events,
     verifiers: [staticVerifier, oauthVerifier],
-    admin: { core, oauth, ingest }
+    admin: { core, oauth, ingest, settings, stats, health }
   });
-  return { app: routes, config, messages, events, audit, staticVerifier, oauthVerifier, core, oauth, ingest, logged };
+  return { app: routes, config, messages, events, audit, staticVerifier, oauthVerifier, core, oauth, ingest, settings, stats, health, logged };
 }
 
 export interface JsonReply {

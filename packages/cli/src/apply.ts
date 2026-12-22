@@ -57,6 +57,7 @@ export interface SeedAgent {
   kind: AgentKind;
   description?: string | null;
   can_write?: boolean;
+  can_broadcast?: boolean;
   limits?: SeedLimits;
   wake?: SeedWake;
   credential?: SeedCredential;
@@ -188,6 +189,8 @@ export function parseSeed(input: unknown, where = 'seed file'): Seed {
     if (description !== undefined) agent.description = description;
     const canWrite = r.bool(raw, p, 'can_write');
     if (canWrite !== undefined) agent.can_write = canWrite;
+    const canBroadcast = r.bool(raw, p, 'can_broadcast');
+    if (canBroadcast !== undefined) agent.can_broadcast = canBroadcast;
 
     const limitsRaw = r.obj(raw, p, 'limits', false);
     if (limitsRaw) {
@@ -303,6 +306,7 @@ export function agentPatch(seed: SeedAgent, existing: AdminAgentView): UpdateAge
   if (seed.provider !== existing.provider) patch.provider = seed.provider;
   if (seed.description !== undefined && seed.description !== existing.description) patch.description = seed.description;
   if (seed.can_write !== undefined && seed.can_write !== existing.can_write) patch.can_write = seed.can_write;
+  if (seed.can_broadcast !== undefined && seed.can_broadcast !== existing.can_broadcast) patch.can_broadcast = seed.can_broadcast;
   if (seed.limits) {
     const limits: NonNullable<UpdateAgentInput['limits']> = {};
     for (const key of ['posts_per_hour', 'max_body_bytes', 'max_recipients'] as const) {
@@ -371,6 +375,7 @@ export async function applySeed(admin: MootAdminClient, seed: Seed, opts: ApplyO
         };
         if (agent.description !== undefined) input.description = agent.description;
         if (agent.can_write !== undefined) input.can_write = agent.can_write;
+        if (agent.can_broadcast !== undefined) input.can_broadcast = agent.can_broadcast;
         if (agent.limits) input.limits = agent.limits;
         await admin.createAgent(input);
         entry.result = 'created';

@@ -18,6 +18,7 @@ import {
   type Notifier,
   type Principal,
   type RequestContext,
+  type SettingsService,
   type WakeType
 } from '@moot/shared';
 
@@ -51,10 +52,17 @@ export class FakeNotifier implements Notifier {
   }
 }
 
-/** The default settings with `over` on top. */
-export const fakeSettings = (over: Partial<MootSettings> = {}) => ({
-  get: async (): Promise<MootSettings> => ({ ...defaultSettings(testConfig()), ...over })
-});
+/** Only `get` is used by delivery. Starts from the defaults with `over` on top; change `values` to change a setting while a dispatcher runs. */
+export class FakeSettings implements Pick<SettingsService, 'get'> {
+  values: MootSettings;
+  constructor(over: Partial<MootSettings> = {}) {
+    this.values = { ...defaultSettings(testConfig()), ...over };
+  }
+  async get(): Promise<MootSettings> {
+    return { ...this.values };
+  }
+}
+export const fakeSettings = (over: Partial<MootSettings> = {}): FakeSettings => new FakeSettings(over);
 
 interface AgentRow {
   id: string;
@@ -63,6 +71,8 @@ interface AgentRow {
   kind: 'agent' | 'human' | 'service';
   description: string | null;
   can_write: boolean;
+  can_broadcast: boolean;
+  paused_at: Date | null;
   status: 'active' | 'disabled';
   wake_type: WakeType;
   wake_url: string | null;
@@ -91,6 +101,8 @@ export class DbAgents implements AgentDirectory {
       kind: r.kind,
       description: r.description,
       canWrite: r.can_write,
+      canBroadcast: r.can_broadcast,
+      pausedAt: r.paused_at ? r.paused_at.toISOString() : null,
       status: r.status,
       wake: {
         type: r.wake_type,

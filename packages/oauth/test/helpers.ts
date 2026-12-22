@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { expect } from 'vitest';
-import { createTestDb, type TestDb } from '@moot/db';
+import { createDb, createTestDb, type TestDb } from '@moot/db';
 import { silentLogger, testConfig, type Agent, type AgentDirectory, type AuditEntry, type Db, type MootConfig } from '@moot/shared';
 import { createOAuth, type OAuthModule } from '../src/index.js';
 
@@ -95,13 +95,27 @@ export interface Harness {
   setFetch(handler: (url: string, init?: RequestInit) => Response | Promise<Response>): void;
 }
 
-export async function setup(overrides: Partial<MootConfig> = {}): Promise<Harness> {
+/**
+ * opts.poolMax: run the OAuth module and the agent directory on their own pool of that many connections
+ * (sharing it, as in the server), which gives up after 3 s instead of waiting for a free connection.
+ */
+export async function setup(overrides: Partial<MootConfig> = {}, opts: { poolMax?: number } = {}): Promise<Harness> {
   const t = await createTestDb('moot_oauth');
   await seedAgents(t.db);
+  let db = t.db;
+  if (opts.poolMax !== undefined) {
+    const own = createDb(t.url, { max: opts.poolMax, pool: { connectionTimeoutMillis: 3000 } });
+    const drop = t.drop.bind(t);
+    t.drop = async () => {
+      await own.close();
+      await drop();
+    };
+    db = own;
+  }
   const clock = { now: new Date('2026-12-15T12:00:00.000Z') };
   const audit: AuditEntry[] = [];
   const config = testConfig({ trustProxy: 1, ...overrides });
-  const agents = dbAgentDirectory(t.db);
+  const agents = dbAgentDirectory(db);
   const fetchCalls: string[] = [];
   let handler: (url: string, init?: RequestInit) => Response | Promise<Response> = () => new Response('no handler', { status: 599 });
   const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -110,7 +124,7 @@ export async function setup(overrides: Partial<MootConfig> = {}): Promise<Harnes
     return handler(url, init);
   }) as typeof fetch;
   const oauth = createOAuth({
-    db: t.db,
+    db,
     config,
     logger: silentLogger,
     audit: { record: async (e) => void audit.push(e) },

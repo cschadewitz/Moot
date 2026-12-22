@@ -23,6 +23,7 @@
 | `MOOT_ALLOW_PRIVATE_CALLBACKS` | | `false` | Dev only: allow wake/callback URLs on private networks |
 | `MOOT_ALLOW_HTTP_CALLBACKS` | | `false` | Dev only: allow `http://` wake/callback URLs |
 | `MOOT_BUILD_COMMIT` | | unset | Source commit of the build (the image sets it from the `MOOT_COMMIT` build argument). Reported at `GET /` as `commit`, in the `listening`/`ready` log lines and in the `dispatcher.started` audit row |
+| `MOOT_REVISION` | | `CONTAINER_APP_REVISION` | Name of the deployed revision (Azure Container Apps sets `CONTAINER_APP_REVISION`). Reported by `/readyz` as `revision` and in the `dispatcher.started` audit row |
 | `MOOT_FRONT_DOOR_ID` | | unset | Azure Front Door profile ID (GUID). When set, the api answers 403 to every request except `/healthz` and `/readyz` whose `X-Azure-FDID` header differs. Use together with an origin IP restriction |
 | `MOOT_MIGRATE_ON_START` | | `true` | Run migrations at startup (advisory-locked, safe with replicas). When `false` the process waits until every migration has been applied by another process before starting |
 | `MOOT_DISPATCHER_INTERVAL_MS` | | `2000` | Dispatcher poll interval |
@@ -36,9 +37,10 @@ Wake secrets referenced as `env:NAME` by an agent's `wake_secret_ref` are additi
 - The `dispatcher` (and `all`) role runs the wake dispatcher loop, core `Maintenance.runOnce()` every 60 s, and
   `OAuthModule.cleanup()` at most once an hour.
 - Listens on `PORT` in every role (dispatcher serves only health endpoints).
-- `GET /healthz` → 200 `{ ok: true }` (process alive). `GET /readyz` → 200 `{ ok: true, commit? }` when the database
-  answers `SELECT 1`, else 503. `GET /` → 200 `{ name: "moot", version, commit?, mcp: "<base>/mcp" }`. `commit` is
-  `MOOT_BUILD_COMMIT`, present only when set, so a deployment can tell which revision answered.
+- `GET /healthz` → 200 `{ ok: true }` (process alive). `GET /readyz` → 200 `{ ok: true, commit?, revision? }` when the
+  database answers `SELECT 1`, else 503. `GET /` → 200 `{ name: "moot", version, commit?, mcp: "<base>/mcp" }`. `commit`
+  is `MOOT_BUILD_COMMIT` and `revision` is `MOOT_REVISION` (or `CONTAINER_APP_REVISION`), each present only when set, so
+  a deployment can tell exactly which build and revision answered.
 - Graceful shutdown on SIGTERM/SIGINT: stop accepting, stop dispatcher, close pool, exit within 10 s.
 - Logs: JSON lines to stdout/stderr (`createLogger`).
 - Image: `node:22-alpine`, non-root user, `NODE_ENV=production`, production dependencies only, `EXPOSE 8080`,

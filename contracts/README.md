@@ -153,7 +153,7 @@ Every component records its own actions through `AuditLog.record`. Action names:
 | oauth | `oauth.register`, `oauth.authorize`, `oauth.owner_login`, `oauth.token`, `oauth.refresh`, `oauth.refresh_reuse`, `oauth.revoke` |
 | delivery | `events.subscribe`, `events.unsubscribe`, `events.verify`, `wake.sent`, `wake.failed`, `wake.dead`, `wake.skipped`, `wake.fire` (target = Claude session URL) |
 | ingest | `ingest.accepted`, `ingest.rejected` (error = reason) |
-| server | `dispatcher.started` (once per dispatcher process start; target = `<version>` or `<version>+<commit>`) |
+| server | `dispatcher.started` (once per dispatcher process start; target = `<version>[+<commit>][@<revision>]`) |
 
 ## Changing a contract
 

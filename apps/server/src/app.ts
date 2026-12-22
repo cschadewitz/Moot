@@ -8,6 +8,11 @@ import type { Db, Logger, MootConfig } from '@moot/shared';
 
 export const VERSION = '0.1.0';
 
+/** Target of the dispatcher.started audit row: <version>[+<commit>][@<revision>]. */
+export function dispatcherStartTarget(version: string, config: Pick<MootConfig, 'buildCommit' | 'revision'>): string {
+  return `${version}${config.buildCommit ? `+${config.buildCommit}` : ''}${config.revision ? `@${config.revision}` : ''}`;
+}
+
 export interface MootApp {
   app: Hono;
   core: Core;
@@ -72,14 +77,15 @@ export function buildApp(deps: { db: Db; config: MootConfig; logger: Logger; fet
     });
   }
   const commit = config.buildCommit ? { commit: config.buildCommit } : {};
+  const build = { ...commit, ...(config.revision ? { revision: config.revision } : {}) };
   app.get('/', (c) => c.json({ name: 'moot', version: VERSION, ...commit, mcp: `${config.publicBaseUrl}/mcp` }));
   app.get('/healthz', (c) => c.json({ ok: true }));
-  // The commit lets a deployment check that the revision answering is the new one, not the previous
-  // revision that keeps serving until the new one is ready.
+  // The commit and revision let a deployment check that the revision answering is the new one, not the
+  // previous revision that keeps serving until the new one is ready.
   app.get('/readyz', async (c) => {
     try {
       await db.query('SELECT 1');
-      return c.json({ ok: true, ...commit });
+      return c.json({ ok: true, ...build });
     } catch {
       return c.json({ ok: false }, 503);
     }
@@ -96,14 +102,14 @@ export function buildApp(deps: { db: Db; config: MootConfig; logger: Logger; fet
 }
 
 /** Health-only app for the dispatcher role. */
-export function buildHealthApp(db: Db, buildCommit: string | null = null): Hono {
+export function buildHealthApp(db: Db, buildCommit: string | null = null, revision: string | null = null): Hono {
   const app = new Hono();
-  const commit = buildCommit ? { commit: buildCommit } : {};
-  app.get('/healthz', (c) => c.json({ ok: true, role: 'dispatcher', ...commit }));
+  const build = { ...(buildCommit ? { commit: buildCommit } : {}), ...(revision ? { revision } : {}) };
+  app.get('/healthz', (c) => c.json({ ok: true, role: 'dispatcher', ...build }));
   app.get('/readyz', async (c) => {
     try {
       await db.query('SELECT 1');
-      return c.json({ ok: true, ...commit });
+      return c.json({ ok: true, ...build });
     } catch {
       return c.json({ ok: false }, 503);
     }

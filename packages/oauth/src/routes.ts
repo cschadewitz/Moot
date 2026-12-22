@@ -546,7 +546,7 @@ export function createRoutes(d: RouteDeps): Hono {
         const family = await store.lockFamily(tx, row.family_id);
         if (!family || family.revoked_at) return fail('invalid_grant', 'The authorization was revoked');
         if (bound !== row.agent_id) return fail('invalid_grant', 'The client binding changed');
-        const agent = await agents.get(row.agent_id);
+        const agent = await store.getIssuingAgent(tx, row.agent_id);
         if (!agent || agent.status !== 'active') return fail('invalid_grant', 'The agent is not available');
         const accessScopes = intersectScopes(row.scopes, agentAllowedScopes(agent));
         if (accessScopes.length === 0) return fail('invalid_scope', 'No granted scope is available to this agent');
@@ -601,7 +601,7 @@ export function createRoutes(d: RouteDeps): Hono {
       }
       if (new Date(row.expires_at).getTime() <= now.getTime()) return fail('invalid_grant', 'Refresh token expired');
       if (bound !== row.agent_id) return fail('invalid_grant', 'The client binding changed');
-      const agent = await agents.get(row.agent_id);
+      const agent = await store.getIssuingAgent(tx, row.agent_id);
       if (!agent || agent.status !== 'active') return fail('invalid_grant', 'The agent is not available');
 
       let wanted: Scope[] = row.scopes;

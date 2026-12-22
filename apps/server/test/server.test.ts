@@ -4,7 +4,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createTestDb, type TestDb } from '@moot/db';
 import { createLogger, loadConfig, testConfig } from '@moot/shared';
-import { buildApp, buildHealthApp } from '../src/app.js';
+import { buildApp, buildHealthApp, dispatcherStartTarget } from '../src/app.js';
 
 const FDID = '0f8c3b52-6d1e-4a7b-9c2d-1e2f3a4b5c6d';
 
@@ -60,6 +60,20 @@ describe('X-Azure-FDID check', () => {
 describe('build commit', () => {
   const base = { PUBLIC_BASE_URL: 'https://moot.example.com', DATABASE_URL: 'postgres://x', MOOT_ENCRYPTION_KEY: 'k', MOOT_SESSION_SECRET: 's' };
 
+  it('reads the revision from MOOT_REVISION, else from CONTAINER_APP_REVISION', () => {
+    expect(loadConfig(base).revision).toBeNull();
+    expect(loadConfig({ ...base, CONTAINER_APP_REVISION: 'moot-api--0000001' }).revision).toBe('moot-api--0000001');
+    expect(loadConfig({ ...base, CONTAINER_APP_REVISION: 'moot-api--0000001', MOOT_REVISION: 'r2' }).revision).toBe('r2');
+    expect(loadConfig({ ...base, MOOT_REVISION: 'not a revision' }).revision).toBeNull();
+  });
+
+  it('names the version, commit and revision in the dispatcher start row', () => {
+    const commit = '31fce050a5fdf93e5ed486636cca8efa15d110a2';
+    expect(dispatcherStartTarget('0.1.0', { buildCommit: null, revision: null })).toBe('0.1.0');
+    expect(dispatcherStartTarget('0.1.0', { buildCommit: commit, revision: null })).toBe(`0.1.0+${commit}`);
+    expect(dispatcherStartTarget('0.1.0', { buildCommit: commit, revision: 'moot-dispatcher--0000001' })).toBe(`0.1.0+${commit}@moot-dispatcher--0000001`);
+  });
+
   it('is read from MOOT_BUILD_COMMIT when it looks like a commit id', () => {
     expect(loadConfig(base).buildCommit).toBeNull();
     expect(loadConfig({ ...base, MOOT_BUILD_COMMIT: '' }).buildCommit).toBeNull();
@@ -82,6 +96,8 @@ describe('GET / reports the build', () => {
     const withCommit = buildApp({ db: t.db, config: testConfig({ buildCommit: commit }), logger: createLogger('error') }).app;
     expect(await (await withCommit.request('/')).json()).toMatchObject({ name: 'moot', commit });
     expect(await (await withCommit.request('/readyz')).json()).toEqual({ ok: true, commit });
+    const withRevision = buildApp({ db: t.db, config: testConfig({ buildCommit: commit, revision: 'moot-api--0000002' }), logger: createLogger('error') }).app;
+    expect(await (await withRevision.request('/readyz')).json()).toEqual({ ok: true, commit, revision: 'moot-api--0000002' });
     const without = buildApp({ db: t.db, config: testConfig(), logger: createLogger('error') }).app;
     expect(await (await without.request('/')).json()).not.toHaveProperty('commit');
     expect(await (await without.request('/readyz')).json()).toEqual({ ok: true });
@@ -89,8 +105,8 @@ describe('GET / reports the build', () => {
 
   it('the dispatcher health app reports it too', async () => {
     const commit = '31fce050a5fdf93e5ed486636cca8efa15d110a2';
-    const health = buildHealthApp(t.db, commit);
-    expect(await (await health.request('/readyz')).json()).toEqual({ ok: true, commit });
-    expect(await (await health.request('/healthz')).json()).toEqual({ ok: true, role: 'dispatcher', commit });
+    const health = buildHealthApp(t.db, commit, 'moot-dispatcher--0000001');
+    expect(await (await health.request('/readyz')).json()).toEqual({ ok: true, commit, revision: 'moot-dispatcher--0000001' });
+    expect(await (await health.request('/healthz')).json()).toEqual({ ok: true, role: 'dispatcher', commit, revision: 'moot-dispatcher--0000001' });
   });
 });

@@ -193,7 +193,8 @@ Without `migrate_on_apply` the new revisions wait (`/readyz` 503) until the job 
 migrations; in single revision mode the old revision keeps serving until then, so a `/readyz` check on the
 public hostname can pass while the new revision is still waiting. Check the revision instead
 (`az containerapp show -n moot-api -g rg-moot --query "properties.{latest: latestRevisionName, ready:
-latestReadyRevisionName}"`, the two must match) and `GET /` for the commit. With `migrate_on_apply` the
+latestReadyRevisionName}"`, the two must match), and that `/readyz` answers with that `revision` and the
+expected `commit` (each app reports the revision name Container Apps gives it). With `migrate_on_apply` the
 migration finishes before the new revisions exist. Either way the old release runs against the migrated
 schema for a while, so migrations must stay compatible with the previous release.
 

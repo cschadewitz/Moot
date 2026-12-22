@@ -9,6 +9,7 @@ import {
   echoHandler,
   FakeAudit,
   FakeNotifier,
+  fakeSettings,
   outbox,
   postMessage,
   resetTables,
@@ -35,7 +36,7 @@ const ts = (d: Date): number => Math.floor(d.getTime() / 1000);
 
 function make(config: Partial<MootConfig> = {}, fetchImpl?: typeof fetch): DeliveryModule {
   return createDelivery(
-    { db: t.db, config: testConfig(config), logger: silentLogger, audit, agents, notifier, ...(fetchImpl ? { fetchImpl } : {}) },
+    { db: t.db, config: testConfig(config), logger: silentLogger, audit, agents, notifier, settings: fakeSettings(), ...(fetchImpl ? { fetchImpl } : {}) },
     { now: () => clock }
   );
 }

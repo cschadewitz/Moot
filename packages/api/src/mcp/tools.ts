@@ -4,6 +4,7 @@
  */
 import { LIMITS } from '@moot/shared';
 import type { ToolName } from '../operations.js';
+import { settingMax } from '../validation.js';
 
 export interface ToolAnnotations {
   readOnlyHint: boolean;
@@ -69,9 +70,8 @@ export const TOOLS: readonly ToolDefinition[] = [
         limit: {
           type: 'integer',
           minimum: 1,
-          maximum: LIMITS.readMaxLimit,
-          default: LIMITS.readDefaultLimit,
-          description: `Maximum number of messages to return (default ${LIMITS.readDefaultLimit}, max ${LIMITS.readMaxLimit}).`
+          maximum: settingMax('read_max_limit'),
+          description: `Maximum number of messages to return (by default ${LIMITS.readDefaultLimit}, at most ${LIMITS.readMaxLimit}; the owner can change both).`
         }
       }
     },
@@ -90,9 +90,8 @@ export const TOOLS: readonly ToolDefinition[] = [
         limit: {
           type: 'integer',
           minimum: 1,
-          maximum: LIMITS.threadsMaxLimit,
-          default: LIMITS.threadsDefaultLimit,
-          description: `Maximum number of threads to return (default ${LIMITS.threadsDefaultLimit}, max ${LIMITS.threadsMaxLimit}).`
+          maximum: settingMax('read_max_limit'),
+          description: `Maximum number of threads to return (by default ${LIMITS.threadsDefaultLimit}, at most ${LIMITS.threadsMaxLimit}; the owner can change both).`
         },
         before: { type: 'string', description: 'Paging cursor: next_cursor from a previous list_threads result.' }
       }
@@ -145,8 +144,8 @@ export const TOOLS: readonly ToolDefinition[] = [
         thread_id: { type: 'string', description: 'Thread to post in. Omit to start a new thread.' },
         subject: {
           type: 'string',
-          maxLength: LIMITS.maxSubjectChars,
-          description: 'Subject of a new thread (ignored when continuing a thread).'
+          maxLength: settingMax('max_subject_chars'),
+          description: `Subject of a new thread (ignored when continuing a thread). At most ${LIMITS.maxSubjectChars} characters by default.`
         },
         body: {
           type: 'string',
@@ -173,7 +172,7 @@ export const TOOLS: readonly ToolDefinition[] = [
     name: 'ack',
     title: 'Acknowledge messages',
     description:
-      'Mark messages addressed to you as handled so they stop appearing as unread. Pass message_ids (up to 100), ' +
+      'Mark messages addressed to you as handled so they stop appearing as unread. Pass message_ids (up to 100 by default), ' +
       'up_to_seq (acks every message with seq up to and including it), or both. Returns how many messages were newly ' +
       'acked. Read-only agents cannot ack; they track progress with since_seq instead.',
     inputSchema: {
@@ -182,7 +181,7 @@ export const TOOLS: readonly ToolDefinition[] = [
         message_ids: {
           type: 'array',
           items: { type: 'string' },
-          maxItems: 100,
+          maxItems: settingMax('ack_max_ids'),
           description: 'Ids of messages to ack.'
         },
         up_to_seq: { type: 'integer', minimum: 0, description: 'Ack every message addressed to you with seq <= this.' }

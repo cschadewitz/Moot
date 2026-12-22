@@ -1,11 +1,12 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createTestDb, type TestDb } from '@moot/db';
-import { generateWebhookSecret, testConfig, verifyWebhook, type MootConfig } from '@moot/shared';
+import { generateWebhookSecret, testConfig, verifyWebhook, type MootConfig, type MootSettings } from '@moot/shared';
 import { createDelivery, WEBHOOK_HINT, type DeliveryModule, type DeliveryOptions } from '../src/index.js';
 import {
   DbAgents,
   FakeAudit,
   FakeNotifier,
+  fakeSettings,
   outbox,
   postMessage,
   resetTables,
@@ -29,8 +30,8 @@ const SEC = 1000;
 const MIN = 60 * SEC;
 const HOUR = 60 * MIN;
 
-function make(config: Partial<MootConfig> = {}, now: () => Date = () => T0, opts: DeliveryOptions = {}): DeliveryModule {
-  return createDelivery({ db: t.db, config: testConfig(config), logger: silentLogger, audit, agents, notifier }, { now, ...opts });
+function make(config: Partial<MootConfig> = {}, now: () => Date = () => T0, opts: DeliveryOptions = {}, settings: Partial<MootSettings> = {}): DeliveryModule {
+  return createDelivery({ db: t.db, config: testConfig(config), logger: silentLogger, audit, agents, notifier, settings: fakeSettings(settings) }, { now, ...opts });
 }
 
 const ts = (d: Date): number => Math.floor(d.getTime() / 1000);
@@ -369,6 +370,39 @@ describe('webhook adapter', () => {
     await d.dispatcher.stop();
     expect(Date.now() - t1).toBeLessThan(2000);
     expect((await outbox(t.db, 'grok'))[0]).toMatchObject({ status: 'failed', attempt: 1, last_error: 'aborted' });
+  });
+});
+
+describe('settings', () => {
+  it('gives up after wake_max_attempts, also when it is lowered between tries', async () => {
+    r.setHandler((_req, res) => {
+      res.statusCode = 503;
+      res.end();
+    });
+    const settings = { wake_max_attempts: 10 };
+    const d = make({}, () => T0, {}, settings);
+    await postMessage(t.db, { from: 'duet', to: ['grok'], at: T0 });
+    await t.db.query(`UPDATE wake_outbox SET attempt = 7 WHERE agent_id = 'grok'`);
+    await d.dispatcher.runOnce(T0);
+    // Past the end of the backoff list: the last delay again.
+    let row = (await outbox(t.db, 'grok'))[0]!;
+    expect(row).toMatchObject({ status: 'failed', attempt: 8 });
+    expect(row.next_attempt_at.toISOString()).toBe(at(2 * HOUR).toISOString());
+    settings.wake_max_attempts = 3;
+    await d.dispatcher.runOnce(at(2 * HOUR));
+    row = (await outbox(t.db, 'grok'))[0]!;
+    expect(row).toMatchObject({ status: 'dead', attempt: 9 });
+  });
+
+  it('alerts after wake_no_read_alert_seconds', async () => {
+    const d = make({}, () => T0, {}, { wake_no_read_alert_seconds: 600 });
+    await postMessage(t.db, { from: 'duet', to: ['grok'], at: T0 });
+    await d.dispatcher.runOnce(T0);
+    await d.dispatcher.runOnce(at(10 * MIN - SEC));
+    expect(notifier.calls).toEqual([]);
+    await d.dispatcher.runOnce(at(10 * MIN + SEC));
+    expect(notifier.calls).toHaveLength(1);
+    expect(notifier.calls[0]!.text).toContain('within 10 minutes');
   });
 });
 

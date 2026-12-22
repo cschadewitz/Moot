@@ -12,6 +12,7 @@ import {
   type Logger,
   type MootConfig,
   type Notifier,
+  type SettingsService,
   type WakeDispatcher
 } from '@moot/shared';
 import { createWakeDispatcher } from './dispatcher.js';
@@ -26,6 +27,7 @@ export interface DeliveryDeps {
   audit: AuditLog;
   agents: AgentDirectory;
   notifier: Notifier;
+  settings: Pick<SettingsService, 'get'>;
   /** Test hook: replaces the SSRF-safe fetch. */
   fetchImpl?: typeof fetch;
 }
@@ -77,6 +79,7 @@ export function createDelivery(deps: DeliveryDeps, options: DeliveryOptions = {}
     audit: deps.audit,
     agents: deps.agents,
     notifier: deps.notifier,
+    settings: deps.settings,
     box,
     send,
     now,
@@ -104,6 +107,6 @@ export {
 } from './safe-fetch.js';
 export { MESSAGE_CREATED_DESCRIPTOR, subscriptionId, grantedTtlMs, type VerificationFailureReason } from './events.js';
 export { claudeFireText, eventBody, slackNudgeBody, webhookBody, WEBHOOK_HINT, type WakeItem } from './adapters.js';
-export { BACKOFF_MS, MAX_ATTEMPTS, classify, parseRetryAfter, type Verdict } from './retry.js';
+export { BACKOFF_MS, classify, parseRetryAfter, type Verdict } from './retry.js';
 export { CLAUDE_FIRE_HEADERS } from './dispatcher.js';
 export { DELIVERY_VERSION, USER_AGENT, MESSAGE_CREATED_EVENT } from './constants.js';

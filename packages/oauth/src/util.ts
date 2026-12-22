@@ -2,10 +2,9 @@ import { randomBytes } from 'node:crypto';
 import type { Context } from 'hono';
 import { ALL_SCOPES, resolveClientIp, type Agent, type MootConfig, type Scope } from '@moot/shared';
 
-/** Lifetimes from contracts/auth.md. */
+/** Lifetimes from contracts/auth.md. Refresh tokens last connection_idle_days (contracts/settings.md). */
 export const LIFETIME = {
   accessTokenSeconds: 3600,
-  refreshTokenSeconds: 30 * 24 * 3600,
   codeSeconds: 600,
   sessionSeconds: 900,
   githubStateSeconds: 600,

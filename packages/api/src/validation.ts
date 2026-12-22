@@ -7,6 +7,7 @@ import { z } from 'zod';
 import {
   LIMITS,
   MootError,
+  SETTING_DEFS,
   type AckInput,
   type AgentKind,
   type CreateAgentInput,
@@ -17,11 +18,23 @@ import {
   type PostMessageInput,
   type ReadMessagesInput,
   type Scope,
+  type SettingKey,
   type UpdateAgentInput,
   type WaitForMessagesInput,
   type WakeConfigInput,
   type WakeType
 } from '@moot/shared';
+
+/**
+ * Highest value the owner can give a limit. Only this hard bound is checked here: core enforces the current
+ * value, so a raised setting works at once.
+ */
+export function settingMax(key: SettingKey): number {
+  const def = SETTING_DEFS[key];
+  if (def.type !== 'integer') throw new Error(`${key} is not a number setting`);
+  return def.max;
+}
+const ACK_MAX_IDS = settingMax('ack_max_ids');
 
 const INTENT_VALUES = ['request', 'reply', 'info', 'question'] as const satisfies readonly Intent[];
 const SCOPE_VALUES = ['moot:read', 'moot:write', 'moot:events'] as const satisfies readonly Scope[];
@@ -67,11 +80,11 @@ export const ReadMessagesSchema = z.object({
   since_seq: opt(intField(0)),
   unread_only: opt(boolField()),
   thread_id: opt(idField()),
-  limit: opt(intField(1, LIMITS.readMaxLimit))
+  limit: opt(intField(1, settingMax('read_max_limit')))
 });
 
 export const ListThreadsSchema = z.object({
-  limit: opt(intField(1, LIMITS.threadsMaxLimit)),
+  limit: opt(intField(1, settingMax('read_max_limit'))),
   before: opt(stringField({ min: 1, max: 1000 }))
 });
 
@@ -91,7 +104,7 @@ export const PostMessageSchema = z.object({
     error: (iss: IssueLike) => (iss.input === undefined ? 'is required' : 'must be an agent id or a list of agent ids')
   }),
   thread_id: opt(idField()),
-  subject: opt(stringField({ max: LIMITS.maxSubjectChars })),
+  subject: opt(stringField({ max: settingMax('max_subject_chars') })),
   body: stringField({ min: 1 }),
   intent: opt(enumField(INTENT_VALUES)),
   in_reply_to: opt(idField()),
@@ -100,7 +113,7 @@ export const PostMessageSchema = z.object({
 
 export const AckSchema = z
   .object({
-    message_ids: opt(z.array(idField(), typeError('a list of message ids')).max(100, { error: 'must list at most 100 message ids' })),
+    message_ids: opt(z.array(idField(), typeError('a list of message ids')).max(ACK_MAX_IDS, { error: `must list at most ${ACK_MAX_IDS} message ids` })),
     up_to_seq: opt(intField(0))
   })
   .refine((v) => (v.message_ids?.length ?? 0) > 0 || v.up_to_seq !== undefined, {

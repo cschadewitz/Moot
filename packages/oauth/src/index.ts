@@ -1,5 +1,5 @@
 import type { Hono } from 'hono';
-import type { AgentDirectory, AuditLog, Db, Logger, MootConfig, OAuthClientAdmin, OwnerAuth, TokenVerifier } from '@moot/shared';
+import type { AgentDirectory, AuditLog, Db, Logger, MootConfig, OAuthClientAdmin, OwnerAuth, SettingsService, TokenVerifier } from '@moot/shared';
 import { createOAuthClientAdmin } from './admin.js';
 import { ClientResolver } from './clients.js';
 import { createOwnerAuth } from './owner.js';
@@ -15,6 +15,7 @@ export interface OAuthDeps {
   logger: Logger;
   audit: AuditLog;
   agents: AgentDirectory;
+  settings: Pick<SettingsService, 'get'>;
   /** Test hook: replaces the transport for CIMD document fetches and GitHub sign-in calls (URL/address checks still apply). */
   fetchImpl?: typeof fetch;
   /** Test hook: injectable clock for expiries, lockouts and rate limits. */
@@ -67,6 +68,7 @@ export function createOAuth(deps: OAuthDeps): OAuthModule {
     logger,
     audit: deps.audit,
     agents: deps.agents,
+    settings: deps.settings,
     store,
     resolver,
     sessions,

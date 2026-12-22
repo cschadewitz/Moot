@@ -13,7 +13,8 @@ import {
   type Logger,
   type MootConfig,
   type Queryable,
-  type Scope
+  type Scope,
+  type SettingsService
 } from '@moot/shared';
 import { buildRedirect, grantScopes, normalizeResource, paramsToQuery, validateAuthorizeRequest, type AuthzRequest } from './authorize.js';
 import { authenticateClient, ClientResolver, RegistrationError, registerClient, registrationResponse, validateRegistration } from './clients.js';
@@ -41,6 +42,7 @@ export interface RouteDeps {
   logger: Logger;
   audit: AuditLog;
   agents: AgentDirectory;
+  settings: Pick<SettingsService, 'get'>;
   store: OAuthStore;
   resolver: ClientResolver;
   sessions: SessionManager;
@@ -101,7 +103,7 @@ function pkceS256(verifier: string): string {
 }
 
 export function createRoutes(d: RouteDeps): Hono {
-  const { config, logger, store, resolver, sessions, clock, agents } = d;
+  const { config, logger, store, resolver, sessions, clock, agents, settings } = d;
   const issuer = config.publicBaseUrl;
   const resource = `${issuer}/mcp`;
   const githubCallback = `${issuer}/oauth/github/callback`;
@@ -471,9 +473,10 @@ export function createRoutes(d: RouteDeps): Hono {
   ): Promise<{ access: string; refresh: string }> => {
     const access = generateToken(TOKEN_PREFIX.access);
     const refresh = generateToken(TOKEN_PREFIX.refresh);
+    const { connection_idle_days } = await settings.get(tx);
     const base = { clientId: p.client.id, agentId: p.agentId, familyId: p.familyId, resource: p.resource, now: p.now };
     await store.insertToken(tx, { ...base, tokenHash: hashToken(access), kind: 'access', scopes: p.accessScopes, expiresAt: addSeconds(p.now, LIFETIME.accessTokenSeconds) });
-    await store.insertToken(tx, { ...base, tokenHash: hashToken(refresh), kind: 'refresh', scopes: p.refreshScopes, expiresAt: addSeconds(p.now, LIFETIME.refreshTokenSeconds) });
+    await store.insertToken(tx, { ...base, tokenHash: hashToken(refresh), kind: 'refresh', scopes: p.refreshScopes, expiresAt: addSeconds(p.now, connection_idle_days * 24 * 3600) });
     return { access, refresh };
   };
 

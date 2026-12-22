@@ -110,3 +110,33 @@ describe('GET / reports the build', () => {
     expect(await (await health.request('/healthz')).json()).toEqual({ ok: true, role: 'dispatcher', commit, revision: 'moot-dispatcher--0000001' });
   });
 });
+
+describe('runtime settings reach every surface', () => {
+  let t: TestDb;
+  beforeAll(async () => {
+    t = await createTestDb('moot_settings');
+  });
+  afterAll(async () => {
+    await t?.drop();
+  });
+
+  it('a raised page size applies to the next read over REST and MCP', async () => {
+    const { app, core } = buildApp({ db: t.db, config: testConfig(), logger: createLogger('error') });
+    await core.admin.createAgent({}, { id: 'ann', display_name: 'Ann', provider: 'test', kind: 'agent', limits: { posts_per_hour: 1000 } });
+    await core.admin.createAgent({}, { id: 'bob', display_name: 'Bob', provider: 'test', kind: 'agent' });
+    const bearer = async (id: string) => ({ authorization: `Bearer ${(await core.admin.issueCredential({}, id, {})).token}`, 'content-type': 'application/json' });
+    const [ann, bob] = [await bearer('ann'), await bearer('bob')];
+    for (let i = 0; i < 60; i++) {
+      expect((await app.request('/v1/messages', { method: 'POST', headers: ann, body: JSON.stringify({ to: 'bob', body: `m${i}` }) })).status).toBe(201);
+    }
+    const rest = async () => ((await (await app.request('/v1/messages?limit=120', { headers: bob })).json()) as { messages: unknown[] }).messages.length;
+    const mcp = async () => {
+      const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'read_messages', arguments: { limit: 120 } } });
+      const res = await app.request('/mcp', { method: 'POST', headers: { ...bob, accept: 'application/json, text/event-stream' }, body });
+      return ((await res.json()) as { result: { structuredContent: { messages: unknown[] } } }).result.structuredContent.messages.length;
+    };
+    expect([await rest(), await mcp()]).toEqual([50, 50]);
+    await core.settings.update({}, { read_max_limit: 120 });
+    expect([await rest(), await mcp()]).toEqual([60, 60]);
+  });
+});

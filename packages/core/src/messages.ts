@@ -18,6 +18,7 @@ import {
   type MessageSource,
   type MessageView,
   type MootConfig,
+  type MootSettings,
   type Notifier,
   type PostMessageInput,
   type PostMessageResult,
@@ -155,14 +156,15 @@ function parseRecipients(v: unknown): string[] {
   return ids;
 }
 
-function parsePost(raw: unknown): ParsedPost {
+function parsePost(raw: unknown, maxSubjectChars: number, cutSubject: boolean): ParsedPost {
   const o = asInput(raw);
   const to = parseRecipients(o.to);
   if (typeof o.body !== 'string') throw invalid('body is required and must be a string');
   if (o.body.trim().length === 0) throw invalid('body must not be empty');
   if (o.body.includes('\u0000')) throw invalid('body must not contain NUL characters');
   const p: ParsedPost = { to, body: o.body };
-  const subject = optString(o.subject, 'subject', LIMITS.maxSubjectChars);
+  const given = optString(o.subject, 'subject', cutSubject ? Number.MAX_SAFE_INTEGER : maxSubjectChars);
+  const subject = cutSubject && given !== undefined ? Array.from(given).slice(0, maxSubjectChars).join('') : given;
   if (subject !== undefined && subject.trim().length > 0) p.subject = subject;
   const threadId = optString(o.thread_id, 'thread_id', 64);
   if (threadId !== undefined) p.threadId = threadId;
@@ -355,11 +357,11 @@ export function createMessageService(deps: MessageServiceDeps): MessageService {
     return r.rowCount > 0;
   }
 
-  function parseRead(raw: unknown): ReadFilter {
+  function parseRead(raw: unknown, s: MootSettings): ReadFilter {
     const o = asInput(raw);
     const f: ReadFilter = {
       unreadOnly: optBool(o.unread_only, 'unread_only') ?? true,
-      limit: optClampedInt(o.limit, 'limit', 1, LIMITS.readMaxLimit) ?? LIMITS.readDefaultLimit
+      limit: optClampedInt(o.limit, 'limit', 1, s.read_max_limit) ?? s.read_default_limit
     };
     const since = optInt(o.since_seq, 'since_seq', 0);
     if (since !== undefined) f.since = since;
@@ -374,7 +376,9 @@ export function createMessageService(deps: MessageServiceDeps): MessageService {
 
   async function post(ctx: RequestContext, raw: PostMessageInput, setTarget: (t: string | null) => void): Promise<PostMessageResult> {
     requireWrite(ctx);
-    const p = parsePost(raw);
+    const settings = await deps.settings.get();
+    // The sender of an email or an issue does not know the limit: cut its subject instead of losing the message.
+    const p = parsePost(raw, settings.max_subject_chars, ctx.channel === 'email' || ctx.channel === 'slack' || ctx.channel === 'github');
     if (p.threadId) setTarget(p.threadId);
 
     const sender = await loadAgentRow(db, ctx.principal.agentId);
@@ -413,7 +417,6 @@ export function createMessageService(deps: MessageServiceDeps): MessageService {
     }
 
     const isHuman = sender.kind === 'human';
-    const settings = await deps.settings.get();
     const outcome = await db.transaction<PostOutcome>(async (tx) => {
       // Serializes this sender's posts: idempotency and the hourly count are race-free.
       await lockSender(tx, sender.id);
@@ -529,7 +532,7 @@ export function createMessageService(deps: MessageServiceDeps): MessageService {
             [threadId]
           );
           const count = Number(vc.rows[0]?.n ?? 0);
-          if (count >= LIMITS.threadMessagesPer24h) {
+          if (count >= settings.thread_messages_per_24h) {
             await tx.query(`UPDATE threads SET status = 'closed', closed_reason = 'thread_limit' WHERE id = $1`, [threadId]);
             return { type: 'closed', code: 'thread_limit_reached', threadId, maxHops: thread.max_hops, count };
           }
@@ -588,13 +591,13 @@ export function createMessageService(deps: MessageServiceDeps): MessageService {
       }
       await notifier.notifyOwner(
         'thread_limit_reached',
-        `Thread ${outcome.threadId} reached ${outcome.count} messages in 24 hours (limit ${LIMITS.threadMessagesPer24h}) and was closed. ` +
+        `Thread ${outcome.threadId} reached ${outcome.count} messages in 24 hours (limit ${settings.thread_messages_per_24h}) and was closed. ` +
           `The rejected post came from ${sender.id}. A human post in the thread reopens it.`
       );
       throw new MootError(
         'thread_limit_reached',
-        `This thread reached ${LIMITS.threadMessagesPer24h} messages in 24 hours and is now closed. The owner has been notified.`,
-        { details: { thread_id: outcome.threadId, limit: LIMITS.threadMessagesPer24h } }
+        `This thread reached ${settings.thread_messages_per_24h} messages in 24 hours and is now closed. The owner has been notified.`,
+        { details: { thread_id: outcome.threadId, limit: settings.thread_messages_per_24h } }
       );
     }
     return outcome.result;
@@ -621,7 +624,7 @@ export function createMessageService(deps: MessageServiceDeps): MessageService {
     async readMessages(ctx: RequestContext, input: ReadMessagesInput): Promise<ReadMessagesResult> {
       return audited(ctx, 'messages.read', async (setTarget) => {
         requireScope(ctx, 'moot:read');
-        const f = parseRead(input);
+        const f = parseRead(input, await deps.settings.get());
         if (f.threadId) setTarget(f.threadId);
         return readInternal(ctx.principal.agentId, f);
       });
@@ -634,7 +637,7 @@ export function createMessageService(deps: MessageServiceDeps): MessageService {
         const since = optInt(o.since_seq, 'since_seq', 0);
         const timeoutS = optClampedNumber(o.timeout_s, 'timeout_s', 1, LIMITS.waitMaxSeconds) ?? LIMITS.waitDefaultSeconds;
         const agentId = ctx.principal.agentId;
-        const filter: ReadFilter = { unreadOnly: true, limit: LIMITS.readDefaultLimit };
+        const filter: ReadFilter = { unreadOnly: true, limit: (await deps.settings.get()).read_default_limit };
         if (since !== undefined) filter.since = since;
         const empty = (): ReadMessagesResult => ({ messages: [], next_seq: since ?? 0, has_more: false });
         const deadline = Date.now() + timeoutS * 1000;
@@ -680,7 +683,8 @@ export function createMessageService(deps: MessageServiceDeps): MessageService {
       return audited(ctx, 'threads.list', async () => {
         requireScope(ctx, 'moot:read');
         const o = asInput(input);
-        const limit = optClampedInt(o.limit, 'limit', 1, LIMITS.threadsMaxLimit) ?? LIMITS.threadsDefaultLimit;
+        const s = await deps.settings.get();
+        const limit = optClampedInt(o.limit, 'limit', 1, s.read_max_limit) ?? s.read_default_limit;
         const before = optString(o.before, 'before', 200);
         const cur = before !== undefined && before !== '' ? decodeCursor(before) : null;
         const r = await db.query<ThreadViewRow & { cursor_ts: string }>(
@@ -711,7 +715,8 @@ export function createMessageService(deps: MessageServiceDeps): MessageService {
           if (!Array.isArray(o.message_ids) || o.message_ids.some((x) => typeof x !== 'string' || x.length > 64)) {
             throw invalid('message_ids must be an array of message ids');
           }
-          if (o.message_ids.length > 100) throw invalid('message_ids may hold at most 100 ids');
+          const { ack_max_ids } = await deps.settings.get();
+          if (o.message_ids.length > ack_max_ids) throw invalid(`message_ids may hold at most ${ack_max_ids} ids`);
           ids = o.message_ids as string[];
         }
         const upTo = optInt(o.up_to_seq, 'up_to_seq', 0);

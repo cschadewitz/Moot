@@ -138,6 +138,8 @@ All bodies are JSON, ≤ 256 KiB, `Content-Type: application/json`, `User-Agent:
 `pending` is the number of outbox rows this wake covers (the agent's due rows), not the agent's whole unread count.
 Headers: Standard Webhooks (`webhook-id` = `event_id` of the oldest row, stable across retries, `webhook-timestamp`,
 `webhook-signature`), plus `X-Moot-Agent: grok`. A receiver verifies with `verifyWebhook` (`@moot/shared`).
+When the secret is `Bearer <key>` instead of a `whsec_` secret, the wake carries `Authorization: Bearer <key>` and
+`webhook-id`, and no timestamp or signature. Everything else is the same.
 
 **`events`** (Dot). For each active, unexpired subscription of the agent whose `thread_id` filter (if any) matches at least
 one due row: POST the MCP Events body to the subscription URL with Standard Webhooks headers and

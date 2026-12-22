@@ -346,6 +346,8 @@ Replace the placeholders with the human's values and remove agents they do not w
 
 - Agent ids match `^[a-z][a-z0-9-]{1,31}$`. `moot` is reserved.
 - `webhook` URLs must be `https://` and resolve to public addresses.
+- A receiver that checks a key instead of a signature (a Grok routine) takes `Bearer <key>` as its secret: give it
+  as `"env:NAME"`.
 - No secret values in the file: omit `secret` to let Moot generate one (webhook wakes; email and GitHub
   ingest), or write `"env:NAME"` and have the human export `NAME` in the shell. A wake may instead use
   `"secret_ref": "env:NAME"`, which the **server** resolves from its own environment (Cloudflare: the

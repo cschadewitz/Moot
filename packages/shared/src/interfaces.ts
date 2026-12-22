@@ -49,7 +49,7 @@ export interface AgentDirectory {
   get(id: string): Promise<Agent | null>;
   list(opts?: { includeDisabled?: boolean }): Promise<Agent[]>;
   /**
-   * Plaintext wake secret for an agent (whsec_ for webhook, fire token for claude_fire,
+   * Plaintext wake secret for an agent (whsec_ or "Bearer <key>" for webhook, fire token for claude_fire,
    * Slack incoming-webhook URL for slack_nudge). Reads wake_secret_ciphertext, or the
    * environment variable named by wake_secret_ref ("env:NAME"). Only the wake dispatcher calls this.
    */

@@ -100,6 +100,28 @@ describe('webhook adapter', () => {
     expect(r.requests).toHaveLength(1);
   });
 
+  it('sends "Bearer <key>" as the Authorization header, without a signature', async () => {
+    agents.secrets.set('grok', 'Bearer routine-key-0123456789');
+    const m = await postMessage(t.db, { from: 'casey', to: ['grok'], at: T0 });
+    expect(await make().dispatcher.runOnce(T0)).toEqual({ sent: 1, failed: 0, skipped: 0 });
+    expect(r.requests).toHaveLength(1);
+    const req = r.requests[0]!;
+    expect(req.headers.authorization).toBe('Bearer routine-key-0123456789');
+    expect(req.headers['webhook-id']).toBe(m.eventIds.grok);
+    expect(req.headers['webhook-signature']).toBeUndefined();
+    expect(req.headers['webhook-timestamp']).toBeUndefined();
+    expect(JSON.parse(req.body)).toMatchObject({ type: 'moot.wake', agent_id: 'grok', pending: 1, hint: WEBHOOK_HINT });
+    expect(req.body).not.toContain('routine-key');
+  });
+
+  it('does not send when the secret is neither a whsec_ secret nor a bearer key', async () => {
+    agents.secrets.set('grok', 'routine-key-0123456789');
+    await postMessage(t.db, { from: 'casey', to: ['grok'], at: T0 });
+    await make().dispatcher.runOnce(T0);
+    expect(r.requests).toHaveLength(0);
+    expect((await outbox(t.db, 'grok'))[0]).toMatchObject({ status: 'dead', last_error: 'invalid_secret' });
+  });
+
   it('applies the skip rules: poll, disabled, skip intents, already read or acked', async () => {
     await upsertAgent(t.db, { id: 'sleepy', wakeType: 'webhook', wakeUrl: `${r.url}/sleepy`, status: 'disabled' });
     const poll = await postMessage(t.db, { from: 'grok', to: ['duet'], at: T0 });

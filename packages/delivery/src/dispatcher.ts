@@ -8,6 +8,7 @@
  */
 import { randomBytes } from 'node:crypto';
 import {
+  bearerWakeKey,
   isValidWebhookSecret,
   LIMITS,
   signWebhook,
@@ -420,12 +421,14 @@ export function createWakeDispatcher(deps: DispatcherDeps): WakeDispatcher {
     if (type === 'webhook') {
       if (!agent.wake.url) return markDead(agent, agent.id, rows, 'missing_wake_url', null, now, stats, 0);
       if (!secret) return markDead(agent, agent.id, rows, 'missing_secret', null, now, stats, 0);
-      if (!isValidWebhookSecret(secret)) return markDead(agent, agent.id, rows, 'invalid_secret', null, now, stats, 0);
+      const bearer = bearerWakeKey(secret);
+      if (bearer === null && !isValidWebhookSecret(secret)) return markDead(agent, agent.id, rows, 'invalid_secret', null, now, stats, 0);
       const b = webhookBody(agent.id, rows, now);
       url = agent.wake.url;
       body = b.body;
       target = b.eventId;
-      headers = { ...signWebhook(secret, b.eventId, body, ts), 'x-moot-agent': agent.id, 'user-agent': USER_AGENT };
+      const auth = bearer === null ? signWebhook(secret, b.eventId, body, ts) : { authorization: `Bearer ${bearer}`, 'webhook-id': b.eventId };
+      headers = { ...auth, 'x-moot-agent': agent.id, 'user-agent': USER_AGENT };
     } else if (type === 'claude_fire') {
       if (!agent.wake.url) return markDead(agent, agent.id, rows, 'missing_wake_url', null, now, stats, 0);
       if (!config.allowHttpCallbacks && !agent.wake.url.startsWith(CLAUDE_FIRE_PREFIX)) {

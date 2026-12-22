@@ -6,6 +6,7 @@ import {
   generateToken,
   generateWebhookSecret,
   hashToken,
+  bearerWakeKey,
   isValidWebhookSecret,
   MootError,
   newMessageId,
@@ -33,6 +34,13 @@ describe('crypto', () => {
 });
 
 describe('standard webhooks', () => {
+  it('reads the key of a "Bearer <key>" wake secret and nothing else', () => {
+    expect(bearerWakeKey('Bearer abcdefghijklmnop0123')).toBe('abcdefghijklmnop0123');
+    for (const s of ['abcdefghijklmnop0123', 'Bearer short', 'Bearer abcdefghijklmnop 0123', 'Bearer abcdefghijklmnop\n', generateWebhookSecret(), null]) {
+      expect(bearerWakeKey(s)).toBeNull();
+    }
+  });
+
   it('signs and verifies, including rotation', () => {
     const s1 = generateWebhookSecret();
     const s2 = generateWebhookSecret();

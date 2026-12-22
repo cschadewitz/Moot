@@ -10,6 +10,7 @@ import {
   generateToken,
   generateWebhookSecret,
   hashToken,
+  bearerWakeKey,
   isValidWebhookSecret,
   newCredentialId,
   type AdminAgentView,
@@ -218,8 +219,10 @@ export function createCoreAdmin(
     if (hasSecret) {
       const s = w.secret;
       if (typeof s !== 'string' || s.length === 0 || s.length > 4096) throw invalid('wake.secret must be a non-empty string');
-      if (t === 'webhook' && !isValidWebhookSecret(s)) {
-        throw invalid('wake.secret must be a whsec_ secret (whsec_ + base64 of 24..64 bytes); omit it to have Moot generate one');
+      if (t === 'webhook' && !isValidWebhookSecret(s) && bearerWakeKey(s) === null) {
+        throw invalid(
+          'wake.secret must be a whsec_ secret (whsec_ + base64 of 24..64 bytes), or "Bearer <key>" for a receiver that checks a key; omit it to have Moot generate a whsec_ secret'
+        );
       }
       if (t === 'slack_nudge') {
         const url = validateUrl(s, 'wake.secret', allowHttp);

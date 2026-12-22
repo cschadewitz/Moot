@@ -31,6 +31,15 @@ export function isValidWebhookSecret(secret: unknown): secret is string {
   }
 }
 
+/**
+ * A `webhook` wake secret of the form "Bearer <key>" is for receivers that check a fixed key instead of a
+ * signature (Grok routines). Returns the key, or null for any other secret.
+ */
+export function bearerWakeKey(secret: unknown): string | null {
+  if (typeof secret !== 'string') return null;
+  return /^Bearer ([A-Za-z0-9._~+/-]{16,2048}={0,2})$/.exec(secret)?.[1] ?? null;
+}
+
 /** New random whsec_ secret (32 bytes). */
 export function generateWebhookSecret(): string {
   return WHSEC_PREFIX + randomBytes(32).toString('base64');

@@ -110,6 +110,18 @@ describe('wake configuration', () => {
     await expectMootError(strict.admin.setWake(ctx, 'grok', { type: 'webhook', secret: mine, secret_ref: 'env:X' }), 'invalid_request');
   });
 
+  it('webhook: accepts "Bearer <key>" for a receiver that checks a key, and keeps it hidden', async () => {
+    const key = 'k3y-' + 'a'.repeat(40);
+    const a = (await strict.admin.setWake(ctx, 'grok', { type: 'webhook', secret: `Bearer ${key}` })) as AdminAgentViewWithSecret;
+    expect(a.generated_secret).toBeUndefined();
+    expect(a.wake).toMatchObject({ type: 'webhook', has_secret: true });
+    expect(JSON.stringify(a)).not.toContain(key);
+    expect(await env.core.agents.getWakeSecret('grok')).toBe(`Bearer ${key}`);
+    for (const secret of [key, `bearer ${key}`, 'Bearer short', `Bearer ${key} x`, `Bearer ${key}\r\nX-Evil: 1`, `Bearer ${key}\n`]) {
+      await expectMootError(strict.admin.setWake(ctx, 'grok', { type: 'webhook', secret }), 'invalid_request');
+    }
+  });
+
   it('secret_ref reads the wake secret from the environment', async () => {
     const r = await strict.admin.setWake(ctx, 'grok', { type: 'webhook', secret_ref: 'env:MOOT_TEST_WAKE_SECRET_GROK' });
     expect(r.wake).toMatchObject({ has_secret: true, secret_ref: 'env:MOOT_TEST_WAKE_SECRET_GROK' });

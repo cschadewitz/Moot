@@ -26,11 +26,13 @@ import {
   type Db,
   type Intent,
   type IssuedCredential,
+  type MessageService,
   type MessageSource,
   type MootConfig,
   type PurgeResult,
   type Queryable,
   type Scope,
+  type SettingsService,
   type ThreadView,
   type UpdateAgentInput,
   type UpdateThreadMembersInput,
@@ -43,6 +45,7 @@ import { loadAgentRow, SYSTEM_AGENT_ID, toAdminAgentView, type AgentRow } from '
 import { recordChanges, type FieldChange } from './changes.js';
 import { changeMembers, parseMemberChange } from './groups.js';
 import type { MaintenanceModule } from './maintenance.js';
+import { listAllThreads, postAsOwner } from './owner.js';
 import { loadThreadView } from './threads.js';
 import { asInput, invalid, iso, isoReq, isPlainObject, optBool, optClampedInt, optInt, optString } from './util.js';
 
@@ -137,7 +140,9 @@ export function createCoreAdmin(
   db: Db,
   config: MootConfig,
   audit: AuditLog,
-  maintenance: MaintenanceModule
+  maintenance: MaintenanceModule,
+  messages: MessageService,
+  settings: SettingsService
 ): CoreAdmin {
   const box = createSecretBox(config.encryptionKey);
 
@@ -574,12 +579,11 @@ export function createCoreAdmin(
       }));
     },
 
-    // Filled in by the thread viewer and group thread work; the shapes are fixed in contracts/http-api.md.
-    async listThreads() {
-      throw new MootError('unavailable', 'Thread listing is not available yet');
+    async listThreads(_ctx, q) {
+      return listAllThreads(db, q);
     },
-    async postAsOwner() {
-      throw new MootError('unavailable', 'Posting as the owner is not available yet');
+    async postAsOwner(ctx, input) {
+      return postAsOwner({ db, messages, settings, updateThreadMembers: (c, i) => this.updateThreadMembers(c, i) }, ctx, input);
     },
     async updateThreadMembers(ctx: AdminContext, input: UpdateThreadMembersInput): Promise<UpdateThreadMembersResult> {
       const result = await changeMembers(db, parseMemberChange(input), null);
@@ -640,7 +644,8 @@ export function createCoreAdmin(
         if (x.in_reply_to !== null) v.in_reply_to = x.in_reply_to;
         return v;
       });
-      return { thread, messages };
+      const c = await db.query<{ closed_reason: string | null }>('SELECT closed_reason FROM threads WHERE id = $1', [threadId]);
+      return { thread, closed_reason: c.rows[0]?.closed_reason ?? null, messages };
     },
 
     async setThreadStatus(ctx: AdminContext, threadId: string, status: 'open' | 'closed', reason?: string): Promise<ThreadView> {

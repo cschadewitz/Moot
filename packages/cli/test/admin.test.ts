@@ -322,7 +322,7 @@ describe('admin settings', () => {
     expect(last().body).toEqual({ paused: null, max_hops: null });
     expect((await run(['admin', 'settings', 'set', 'max_hops'], { env })).code).toBe(1);
     expect((await run(['admin', 'settings', 'reset'], { env })).code).toBe(1);
-    expect(s.requests).toHaveLength(4);
+    expect(s.requests).toHaveLength(5);
   });
 
   it('a value the server refuses exits 2', async () => {

@@ -253,6 +253,8 @@ export interface WakeOutboxRow {
 
 export interface AdminThreadDetail {
   thread: ThreadView;
+  /** Why it is closed: hop_limit, thread_limit, admin (no reason given) or the owner's own words. */
+  closed_reason?: string | null;
   messages: Array<Omit<MessageView, 'acked'> & { recipients: Array<{ agent_id: string; delivered_at: string | null; acked_at: string | null; woken_at: string | null; expects_reply: boolean }> }>;
 }
 

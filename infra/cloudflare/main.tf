@@ -130,13 +130,21 @@ resource "cloudflare_hyperdrive_config" "moot" {
   }
 }
 
-# Changes whenever an input of the Hyperdrive config changes. Holds only a digest.
+# Changes whenever a setting of the Hyperdrive config changes. It is computed from the effective origin
+# (local.db), so database_url and the separate database_* variables behave the same, and the same origin
+# given in either form produces the same value. Holds only a digest.
 resource "terraform_data" "hyperdrive_inputs" {
-  triggers_replace = sha256(jsonencode([
-    var.worker_name,
-    var.database_url,
-    var.hyperdrive_origin_connection_limit,
-  ]))
+  triggers_replace = sha256(jsonencode({
+    name                    = "${var.worker_name}-db"
+    scheme                  = "postgres"
+    host                    = local.db.host
+    port                    = local.db.port
+    database                = local.db.database
+    user                    = local.db.user
+    password                = local.db.password
+    caching_disabled        = true
+    origin_connection_limit = var.hyperdrive_origin_connection_limit
+  }))
 }
 
 moved {

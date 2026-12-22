@@ -89,7 +89,7 @@ jobs:
             offline_tests: true
           - name: Cloudflare
             dir: infra/cloudflare
-            offline_tests: false
+            offline_tests: true
     steps:
       - uses: actions/checkout@v6
         with:

@@ -7,7 +7,7 @@ schema, same API. Only the hosting changes.
 | Resource | What it is for |
 |---|---|
 | `cloudflare_workers_script.moot` | The bundle `apps/worker/dist/worker.js`: MCP, REST, admin, OAuth, ingest and health endpoints (`fetch`), plus the wake dispatcher and maintenance (`scheduled`) |
-| `cloudflare_hyperdrive_config.moot` | Connection pooling to your Postgres. Query caching is **off**: Moot polls for new rows and must never read a cached result |
+| `cloudflare_hyperdrive_config.moot` | Connection pooling to your Postgres. Query caching is **off**: Moot polls for new rows and must never read a cached result. Cloudflare never returns the origin password, so Terraform does not update this config in place: changing any of its settings (database, credentials, connection limit) replaces it, and a change made to it outside Terraform is not detected by `terraform plan` |
 | `cloudflare_workers_cron_trigger.moot` | `* * * * *`: one wake dispatcher pass, retention purge (at most daily) and pending alerts every minute; OAuth cleanup hourly |
 | `cloudflare_workers_script_subdomain.moot` | Turns `https://<worker_name>.<account subdomain>.workers.dev` on or off |
 | `cloudflare_workers_custom_domain.moot` | Optional custom hostname (Cloudflare creates the DNS record and certificate) |

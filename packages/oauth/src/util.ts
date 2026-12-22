@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import type { Context } from 'hono';
-import { ALL_SCOPES, resolveClientIp, type Agent, type MootConfig, type Scope } from '@moot/shared';
+import { ALL_SCOPES, resolveClientIp, type Agent, type AuditEntry, type AuditLog, type Logger, type MootConfig, type Scope } from '@moot/shared';
 
 /** Lifetimes from contracts/auth.md. */
 export const LIFETIME = {
@@ -9,6 +9,7 @@ export const LIFETIME = {
   codeSeconds: 600,
   sessionSeconds: 900,
   githubStateSeconds: 600,
+  adminSessionSeconds: 12 * 3600,
   cimdCacheSeconds: 3600,
   unboundClientSeconds: 24 * 3600
 } as const;
@@ -91,6 +92,17 @@ export function agentAllowedScopes(agent: Pick<Agent, 'canWrite'>): Scope[] {
 /** Agents an OAuth client may be bound to: active, kind agent or service, never the system agent. */
 export function isBindableAgent(agent: Agent | null): agent is Agent {
   return !!agent && agent.status === 'active' && (agent.kind === 'agent' || agent.kind === 'service') && agent.id !== 'moot';
+}
+
+/** Records audit entries; a failing audit log is logged and never fails the request. */
+export function bestEffortAudit(log: AuditLog, logger: Logger): (e: AuditEntry) => Promise<void> {
+  return async (e) => {
+    try {
+      await log.record(e);
+    } catch (err) {
+      logger.warn('audit failed', { action: e.action, err: err instanceof Error ? err.message : String(err) });
+    }
+  };
 }
 
 /** Client IP for rate limiting and audit (raw; the audit log hashes it, throttle keys are hashed here). */

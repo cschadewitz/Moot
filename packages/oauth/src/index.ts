@@ -2,11 +2,11 @@ import type { Hono } from 'hono';
 import type { AgentDirectory, AuditLog, Db, Logger, MootConfig, OAuthClientAdmin, OwnerAuth, TokenVerifier } from '@moot/shared';
 import { createOAuthClientAdmin } from './admin.js';
 import { ClientResolver } from './clients.js';
-import { createOwnerAuth } from './owner.js';
+import { createOwnerAuth, createPasswordCheck } from './owner.js';
 import { createRoutes } from './routes.js';
 import { SessionManager } from './session.js';
 import { OAuthStore, type CleanupResult } from './store.js';
-import { LIFETIME, type Clock } from './util.js';
+import { bestEffortAudit, LIFETIME, type Clock } from './util.js';
 import { createOAuthTokenVerifier } from './verifier.js';
 
 export interface OAuthDeps {
@@ -49,6 +49,7 @@ export function createOAuth(deps: OAuthDeps): OAuthModule {
     clock
   });
   const sessions = new SessionManager(deps.config.sessionSecret, deps.config.publicBaseUrl);
+  const checkPassword = createPasswordCheck({ config: deps.config, store, audit: bestEffortAudit(deps.audit, logger), clock });
 
   const cleanup = (now: Date = clock()): Promise<CleanupResult> => store.cleanup(now, LIFETIME.unboundClientSeconds);
   let lastCleanup = -Infinity;
@@ -70,6 +71,7 @@ export function createOAuth(deps: OAuthDeps): OAuthModule {
     store,
     resolver,
     sessions,
+    checkPassword,
     clock,
     fetchImpl,
     maybeCleanup
@@ -78,7 +80,7 @@ export function createOAuth(deps: OAuthDeps): OAuthModule {
     routes,
     tokens: createOAuthTokenVerifier({ store, agents: deps.agents, logger, clock }),
     clients: createOAuthClientAdmin({ store, agents: deps.agents, audit: deps.audit, clock }),
-    owner: createOwnerAuth(),
+    owner: createOwnerAuth({ config: deps.config, sessions, checkPassword, clock }),
     cleanup
   };
 }

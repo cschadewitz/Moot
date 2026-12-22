@@ -32,11 +32,14 @@ import {
   type Scope,
   type ThreadView,
   type UpdateAgentInput,
+  type UpdateThreadMembersInput,
+  type UpdateThreadMembersResult,
   type WakeConfigInput,
   type WakeOutboxRow,
   type WakeType
 } from '@moot/shared';
 import { loadAgentRow, SYSTEM_AGENT_ID, toAdminAgentView, type AgentRow } from './agents.js';
+import { changeMembers, parseMemberChange } from './groups.js';
 import type { MaintenanceModule } from './maintenance.js';
 import { loadThreadView } from './threads.js';
 import { asInput, invalid, iso, isoReq, isPlainObject, optBool, optClampedInt, optInt, optString } from './util.js';
@@ -508,8 +511,10 @@ export function createCoreAdmin(
     async postAsOwner() {
       throw new MootError('unavailable', 'Posting as the owner is not available yet');
     },
-    async updateThreadMembers() {
-      throw new MootError('unavailable', 'Group threads are not available yet');
+    async updateThreadMembers(ctx: AdminContext, input: UpdateThreadMembersInput): Promise<UpdateThreadMembersResult> {
+      const result = await changeMembers(db, parseMemberChange(input), null);
+      await record(ctx, 'threads.members', result.thread_id);
+      return result;
     },
 
     async getThread(_ctx: AdminContext, threadId: string): Promise<AdminThreadDetail> {
@@ -572,11 +577,22 @@ export function createCoreAdmin(
       if (status !== 'open' && status !== 'closed') throw invalid('status must be open or closed');
       const why = optString(reason, 'reason', 200);
       if (typeof threadId !== 'string' || threadId.length > 64) throw new MootError('not_found', 'Thread not found');
-      const r =
-        status === 'closed'
-          ? await db.query(`UPDATE threads SET status = 'closed', closed_reason = $2 WHERE id = $1`, [threadId, why ?? 'admin'])
-          : await db.query(`UPDATE threads SET status = 'open', closed_reason = NULL WHERE id = $1`, [threadId]);
-      if (r.rowCount === 0) throw new MootError('not_found', 'Thread not found');
+      await db.transaction(async (tx) => {
+        // Locked first: a post that commits while this waits must be below the reset point.
+        const th = await tx.query('SELECT 1 FROM threads WHERE id = $1 FOR UPDATE', [threadId]);
+        if (th.rowCount === 0) throw new MootError('not_found', 'Thread not found');
+        if (status === 'closed') {
+          await tx.query(`UPDATE threads SET status = 'closed', closed_reason = $2 WHERE id = $1`, [threadId, why ?? 'admin']);
+        } else {
+          // Hop and volume limits start over, or the next agent post would close the thread again.
+          await tx.query(
+            `UPDATE threads SET status = 'open', closed_reason = NULL,
+                    limits_reset_seq = COALESCE((SELECT max(seq) FROM messages WHERE thread_id = $1), 0)
+              WHERE id = $1`,
+            [threadId]
+          );
+        }
+      });
       await record(ctx, status === 'closed' ? 'admin.thread.close' : 'admin.thread.reopen', threadId);
       return threadViewOrThrow(threadId);
     },

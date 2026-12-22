@@ -38,7 +38,7 @@ export function createCore(deps: CoreDeps): Core {
   const agents = createAgentDirectory(db, config, logger);
   const messages = createMessageService({ db, config, logger, audit, notifier, settings });
   const staticTokens = createStaticTokenVerifier(db, logger, audit, notifier);
-  const maintenance = createMaintenance(db, config, logger, notifier);
+  const maintenance = createMaintenance(db, config, logger, notifier, settings);
   const admin = createCoreAdmin(db, config, audit, maintenance);
   const stats = createStats(db);
   const health = createHealth(db, settings);

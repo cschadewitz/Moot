@@ -1,5 +1,6 @@
-import type { Db, Logger, Maintenance, MootConfig, Notifier, PurgeResult } from '@moot/shared';
-import { SYSTEM_AGENT_ID } from './agents.js';
+import type { Db, Logger, Maintenance, MootConfig, Notifier, PurgeResult, SettingsService } from '@moot/shared';
+import { SYSTEM_AGENT_ID, type AgentRow } from './agents.js';
+import { isPaused } from './pause.js';
 
 const PURGE_JOB = 'purge';
 
@@ -8,7 +9,7 @@ export interface MaintenanceModule extends Maintenance {
   purgeNow(now?: Date): Promise<PurgeResult>;
 }
 
-export function createMaintenance(db: Db, config: MootConfig, logger: Logger, notifier: Notifier): MaintenanceModule {
+export function createMaintenance(db: Db, config: MootConfig, logger: Logger, notifier: Notifier, settings: SettingsService): MaintenanceModule {
   async function purge(now: Date, force: boolean): Promise<PurgeResult | null> {
     return db.transaction(async (tx) => {
       // Claim the daily slot atomically; several dispatcher replicas may race here.
@@ -51,11 +52,16 @@ export function createMaintenance(db: Db, config: MootConfig, logger: Logger, no
   }
 
   async function pendingAlerts(now: Date): Promise<void> {
+    // Paused agents are left unmarked: what is still unread when they are resumed alerts then.
+    const { paused: allPaused } = await settings.get();
+    const all = await db.query<Pick<AgentRow, 'id' | 'kind' | 'paused_at'>>('SELECT id, kind, paused_at FROM agents');
+    const paused = all.rows.filter((a) => isPaused(a, allPaused)).map((a) => a.id);
     const r = await db.query<{ agent_id: string; seq: number; from_agent: string; status: string | null }>(
       `WITH due AS (
          SELECT d.message_id, d.agent_id FROM deliveries d
           WHERE d.created_at < $1::timestamptz - interval '24 hours'
             AND d.delivered_at IS NULL AND d.acked_at IS NULL AND d.pending_alerted_at IS NULL
+            AND d.agent_id <> ALL($2::text[])
           FOR UPDATE SKIP LOCKED
        )
        UPDATE deliveries d SET pending_alerted_at = $1::timestamptz
@@ -64,7 +70,7 @@ export function createMaintenance(db: Db, config: MootConfig, logger: Logger, no
        RETURNING d.agent_id, d.seq,
                  (SELECT m.from_agent FROM messages m WHERE m.id = d.message_id) AS from_agent,
                  (SELECT a.status FROM agents a WHERE a.id = d.agent_id) AS status`,
-      [now]
+      [now, paused]
     );
     // Owner alerts themselves (from moot) and disabled agents do not raise alerts.
     const byAgent = new Map<string, { count: number; oldest: number }>();

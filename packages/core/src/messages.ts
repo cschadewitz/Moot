@@ -34,6 +34,7 @@ import {
   type WakeType
 } from '@moot/shared';
 import { loadAgentRow, SYSTEM_AGENT_ID, type AgentRow } from './agents.js';
+import { isPaused, requireNotPaused } from './pause.js';
 import { scanForSecrets } from './secret-scan.js';
 import { insertMessage, insertThread } from './store.js';
 import { THREAD_VIEW_COLUMNS, toThreadView, type ThreadViewRow } from './threads.js';
@@ -96,7 +97,7 @@ function toAgentView(row: AgentRow, allPaused: boolean): AgentView {
     kind: row.kind,
     can_write: row.can_write,
     can_broadcast: row.can_broadcast,
-    paused: row.paused_at !== null || (allPaused && row.kind !== 'human' && row.id !== SYSTEM_AGENT_ID),
+    paused: isPaused(row, allPaused),
     wake: PUBLIC_WAKE[row.wake_type],
     latency_hint: latencyHint(row)
   };
@@ -374,11 +375,13 @@ export function createMessageService(deps: MessageServiceDeps): MessageService {
 
   async function post(ctx: RequestContext, raw: PostMessageInput, setTarget: (t: string | null) => void): Promise<PostMessageResult> {
     requireWrite(ctx);
-    const p = parsePost(raw);
-    if (p.threadId) setTarget(p.threadId);
-
     const sender = await loadAgentRow(db, ctx.principal.agentId);
     if (!sender || sender.status !== 'active') throw new MootError('forbidden', 'This agent is disabled');
+    // Before any check on the message, so a paused agent gets this answer whatever it sends (retries included).
+    await requireNotPaused(sender, deps.settings);
+
+    const p = parsePost(raw);
+    if (p.threadId) setTarget(p.threadId);
 
     // 2. recipients
     if (p.to.length > sender.max_recipients) {

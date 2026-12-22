@@ -6,6 +6,7 @@ import {
   DbAgents,
   FakeAudit,
   FakeNotifier,
+  fakeSettings,
   outbox,
   postMessage,
   resetTables,
@@ -30,7 +31,7 @@ const MIN = 60 * SEC;
 const HOUR = 60 * MIN;
 
 function make(config: Partial<MootConfig> = {}, now: () => Date = () => T0, opts: DeliveryOptions = {}): DeliveryModule {
-  return createDelivery({ db: t.db, config: testConfig(config), logger: silentLogger, audit, agents, notifier }, { now, ...opts });
+  return createDelivery({ db: t.db, config: testConfig(config), logger: silentLogger, audit, agents, notifier, settings: fakeSettings() }, { now, ...opts });
 }
 
 const ts = (d: Date): number => Math.floor(d.getTime() / 1000);

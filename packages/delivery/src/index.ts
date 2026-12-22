@@ -12,6 +12,7 @@ import {
   type Logger,
   type MootConfig,
   type Notifier,
+  type SettingsService,
   type WakeDispatcher
 } from '@moot/shared';
 import { createWakeDispatcher } from './dispatcher.js';
@@ -26,6 +27,7 @@ export interface DeliveryDeps {
   audit: AuditLog;
   agents: AgentDirectory;
   notifier: Notifier;
+  settings: SettingsService;
   /** Test hook: replaces the SSRF-safe fetch. */
   fetchImpl?: typeof fetch;
 }
@@ -77,6 +79,7 @@ export function createDelivery(deps: DeliveryDeps, options: DeliveryOptions = {}
     audit: deps.audit,
     agents: deps.agents,
     notifier: deps.notifier,
+    settings: deps.settings,
     box,
     send,
     now,

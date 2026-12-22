@@ -44,6 +44,7 @@ export function buildApp(deps: { db: Db; config: MootConfig; logger: Logger; fet
     audit: core.audit,
     agents: core.agents,
     notifier: core.notifier,
+    settings: core.settings,
     ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {})
   });
   const ingest = createIngest({

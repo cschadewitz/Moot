@@ -1,9 +1,11 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import {
+  defaultSettings,
   eventIdFor,
   newMessageId,
   newThreadId,
+  testConfig,
   type Agent,
   type AgentDirectory,
   type AuditEntry,
@@ -11,10 +13,12 @@ import {
   type Db,
   type Intent,
   type Logger,
+  type MootSettings,
   type NotificationKind,
   type Notifier,
   type Principal,
   type RequestContext,
+  type SettingsService,
   type WakeType
 } from '@moot/shared';
 
@@ -48,6 +52,15 @@ export class FakeNotifier implements Notifier {
   }
 }
 
+/** Only `get` is used by delivery. Change `values` to change a setting while a dispatcher runs. */
+export class FakeSettings implements Pick<SettingsService, 'get'> {
+  values: MootSettings = defaultSettings(testConfig());
+  async get(): Promise<MootSettings> {
+    return { ...this.values };
+  }
+}
+export const fakeSettings = (): SettingsService & FakeSettings => new FakeSettings() as SettingsService & FakeSettings;
+
 interface AgentRow {
   id: string;
   display_name: string;
@@ -55,6 +68,8 @@ interface AgentRow {
   kind: 'agent' | 'human' | 'service';
   description: string | null;
   can_write: boolean;
+  can_broadcast: boolean;
+  paused_at: Date | null;
   status: 'active' | 'disabled';
   wake_type: WakeType;
   wake_url: string | null;
@@ -83,6 +98,8 @@ export class DbAgents implements AgentDirectory {
       kind: r.kind,
       description: r.description,
       canWrite: r.can_write,
+      canBroadcast: r.can_broadcast,
+      pausedAt: r.paused_at ? r.paused_at.toISOString() : null,
       status: r.status,
       wake: {
         type: r.wake_type,

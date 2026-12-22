@@ -10,6 +10,8 @@ import type {
   ReadMessagesInput,
   ReadMessagesResult,
   Scope,
+  UpdateThreadMembersInput,
+  UpdateThreadMembersResult,
   WaitForMessagesInput
 } from '@moot/shared';
 import { HttpClient, type HttpClientOptions } from './http.js';
@@ -62,7 +64,7 @@ export class MootClient {
   /** `GET /v1/messages` */
   readMessages(input: ReadMessagesInput = {}): Promise<ReadMessagesResult> {
     return this.#http.request('GET', '/v1/messages', {
-      query: { since_seq: input.since_seq, unread_only: input.unread_only, thread_id: input.thread_id, limit: input.limit }
+      query: { since_seq: input.since_seq, unread_only: input.unread_only, thread_id: input.thread_id, history: input.history, limit: input.limit }
     });
   }
 
@@ -84,5 +86,10 @@ export class MootClient {
   /** `GET /v1/threads` */
   listThreads(input: ListThreadsInput = {}): Promise<ListThreadsResult> {
     return this.#http.request('GET', '/v1/threads', { query: { limit: input.limit, before: input.before } });
+  }
+
+  /** `POST /v1/threads/:id/members`: add or remove members of a group. */
+  updateThreadMembers({ thread_id, ...change }: UpdateThreadMembersInput): Promise<UpdateThreadMembersResult> {
+    return this.#http.request('POST', `/v1/threads/${encodeURIComponent(thread_id)}/members`, { body: change });
   }
 }

@@ -8,6 +8,9 @@ import { signWebhook } from '../agents/standard-webhooks.mjs';
 import { verifyRelaySignature, emailDomain } from '../agents/email-relay.mjs';
 import { readRawBody, sendJson } from '../agents/http-util.mjs';
 
+/** Same rule as parseMentions in @moot/shared, without its edge cases. */
+const mentionsIn = (body) => [...new Set(Array.from(body.matchAll(/(?<![\w.@/-])@([a-z][a-z0-9-]*[a-z0-9])/gi), (m) => m[1].toLowerCase()))];
+
 const ulidish = () => randomBytes(13).toString('hex').toUpperCase().slice(0, 26).replace(/[ILOU]/g, 'X');
 
 /**
@@ -51,17 +54,31 @@ export async function startMockMoot({ agents, ingest = [], adminToken = 'admin-t
   function postMessage(p, input, channel) {
     if (!p.canWrite && !['email', 'slack', 'github'].includes(channel)) throw new ApiError(403, 'read_only_agent', 'read only');
     if (input.idempotency_key && idempotency.has(`${p.agentId}|${input.idempotency_key}`)) return idempotency.get(`${p.agentId}|${input.idempotency_key}`);
-    const to = [...new Set(Array.isArray(input.to) ? input.to : [input.to])].filter((x) => x !== p.agentId);
+    const threadId = input.thread_id ?? messages.find((m) => m.id === input.in_reply_to)?.thread_id;
+    let thread = threadId ? threads.get(threadId) : undefined;
+    if (threadId && !thread) throw new ApiError(404, 'not_found', 'thread');
+    const kind = thread?.kind ?? input.thread_kind ?? 'direct';
+    if (input.thread_kind && input.thread_kind !== kind) throw new ApiError(400, 'invalid_request', `this is a ${kind} thread`);
+    let to = [...new Set([input.to ?? []].flat())].filter((x) => x !== p.agentId);
     for (const r of to) if (!agents[r]) throw new ApiError(404, 'unknown_agent', `unknown ${r}`);
+    if (thread && kind !== 'direct') {
+      if (!thread.participants.includes(p.agentId)) throw new ApiError(403, 'not_participant', 'not in this thread');
+      if (kind === 'group' && to.some((r) => !thread.participants.includes(r))) throw new ApiError(400, 'invalid_request', 'not a member: use update_thread_members');
+      to = kind === 'group' ? thread.participants.filter((x) => x !== p.agentId) : [thread.created_by];
+    }
+    if (kind === 'broadcast' && (!thread || thread.created_by === p.agentId)) {
+      if (!thread && to.length) throw new ApiError(400, 'invalid_request', 'a broadcast has no to');
+      to = Object.keys(agents).filter((x) => x !== p.agentId);
+    }
     if (!to.length) throw new ApiError(400, 'invalid_request', 'no recipients');
     if (typeof input.body !== 'string' || !input.body) throw new ApiError(400, 'invalid_request', 'body required');
-    let thread;
-    if (input.thread_id) {
-      thread = threads.get(input.thread_id);
-      if (!thread) throw new ApiError(404, 'not_found', 'thread');
+    const mentioned = kind === 'direct' ? [] : mentionsIn(input.body).filter((x) => to.includes(x));
+    // A reply to a broadcast wakes the agent that started it.
+    const woken = kind === 'direct' || (kind === 'broadcast' && thread && thread.created_by !== p.agentId) ? to : mentioned;
+    if (thread) {
       for (const r of to) if (!thread.participants.includes(r)) thread.participants.push(r);
     } else {
-      thread = { id: `thr_${ulidish()}`, subject: input.subject ?? null, participants: [p.agentId, ...to] };
+      thread = { id: `thr_${ulidish()}`, kind, created_by: p.agentId, subject: input.subject ?? null, participants: [p.agentId, ...to] };
       threads.set(thread.id, thread);
     }
     const msg = {
@@ -75,14 +92,15 @@ export async function startMockMoot({ agents, ingest = [], adminToken = 'admin-t
       in_reply_to: input.in_reply_to,
       hop: 0,
       created_at: new Date().toISOString(),
-      source: p.kind === 'human' ? 'human' : channel
+      source: p.kind === 'human' ? 'human' : channel,
+      mentions: mentioned
     };
     messages.push(msg);
     for (const r of to) {
-      deliveries.push({ agent: r, message_id: msg.id, delivered_at: null, acked_at: null, woken_at: null });
-      wakeRows.push({ agent: r, message_id: msg.id, event_id: `evt_${msg.id.slice(4)}_${r}`, status: 'pending' });
+      deliveries.push({ agent: r, message_id: msg.id, delivered_at: null, acked_at: null, woken_at: null, expects_reply: woken.includes(r) && msg.intent !== 'info' });
+      if (woken.includes(r)) wakeRows.push({ agent: r, message_id: msg.id, event_id: `evt_${msg.id.slice(4)}_${r}`, status: 'pending' });
     }
-    const result = { message_id: msg.id, thread_id: thread.id, seq: msg.seq, hop: 0, delivered_to: to };
+    const result = { message_id: msg.id, thread_id: thread.id, seq: msg.seq, hop: 0, delivered_to: to, thread_kind: kind, mentioned };
     if (input.idempotency_key) idempotency.set(`${p.agentId}|${input.idempotency_key}`, result);
     log.push({ action: 'messages.post', agent: p.agentId, channel, message_id: msg.id });
     return result;
@@ -105,11 +123,44 @@ export async function startMockMoot({ agents, ingest = [], adminToken = 'admin-t
       created_at: m.created_at,
       source: m.source,
       untrusted: true,
-      acked: Boolean(d?.acked_at)
+      thread_kind: thread.kind,
+      mentions: m.mentions,
+      expects_reply: d?.expects_reply ?? false,
+      acked: d ? Boolean(d.acked_at) : true
     };
   }
 
+  /** Every message of the thread the caller may see, whether or not it was delivered to it. */
+  function history(p, input) {
+    const thread = threads.get(input.thread_id);
+    if (!thread) throw new ApiError(input.thread_id ? 404 : 400, input.thread_id ? 'not_found' : 'invalid_request', 'thread_id');
+    if (!thread.participants.includes(p.agentId)) throw new ApiError(403, 'not_participant', 'not in this thread');
+    const since = Number(input.since_seq ?? 0);
+    const rows = messages.filter((m) => m.thread_id === thread.id && m.seq > since && (thread.kind === 'group' || m.from === p.agentId || m.to.includes(p.agentId)));
+    const page = rows.slice(0, Math.min(Number(input.limit ?? 20), 50));
+    for (const m of page) {
+      const d = deliveries.find((x) => x.agent === p.agentId && x.message_id === m.id);
+      if (d) d.delivered_at ??= new Date().toISOString();
+    }
+    return { messages: page.map((m) => view(m, p.agentId)), next_seq: page.at(-1)?.seq ?? since, has_more: rows.length > page.length };
+  }
+
+  function updateThreadMembers(p, { thread_id, add = [], remove = [] }) {
+    if (!p.canWrite) throw new ApiError(403, 'read_only_agent', 'read only');
+    const thread = threads.get(thread_id);
+    if (!thread) throw new ApiError(404, 'not_found', 'thread');
+    if (thread.kind !== 'group' || !(add.length + remove.length)) throw new ApiError(400, 'invalid_request', 'groups only, with add or remove');
+    if (!thread.participants.includes(p.agentId)) throw new ApiError(403, 'not_participant', 'not in this thread');
+    for (const r of add) if (!agents[r]) throw new ApiError(404, 'unknown_agent', `unknown ${r}`);
+    if (p.kind !== 'human' && thread.created_by !== p.agentId && remove.some((r) => r !== p.agentId)) throw new ApiError(403, 'forbidden', 'only the creator or a human may remove others');
+    const added = add.filter((x) => !thread.participants.includes(x));
+    const removed = remove.filter((x) => thread.participants.includes(x));
+    thread.participants = [...thread.participants, ...added].filter((x) => !removed.includes(x));
+    return { thread_id, members: thread.participants, added, removed };
+  }
+
   function readMessages(p, input) {
+    if (input.history === true || input.history === 'true' || input.history === '1') return history(p, input);
     const unreadOnly = input.unread_only === undefined ? true : input.unread_only === true || input.unread_only === 'true' || input.unread_only === '1';
     const since = input.since_seq !== undefined ? Number(input.since_seq) : undefined;
     const limit = Math.min(Number(input.limit ?? 20), 50);
@@ -163,9 +214,9 @@ export async function startMockMoot({ agents, ingest = [], adminToken = 'admin-t
         return reply({ protocolVersion: msg.params?.protocolVersion ?? '2025-11-25', capabilities: { tools: { listChanged: false }, events: {}, extensions: { 'io.modelcontextprotocol/events': {} } }, serverInfo: { name: 'moot', version: 'mock' } });
       case 'tools/list':
         return reply({
-          tools: ['list_agents', 'read_messages', 'list_threads', 'wait_for_messages', 'post_message', 'ack'].map((name) => ({
+          tools: ['list_agents', 'read_messages', 'list_threads', 'wait_for_messages', 'post_message', 'ack', 'update_thread_members'].map((name) => ({
             name,
-            annotations: { readOnlyHint: !['post_message', 'ack'].includes(name) }
+            annotations: { readOnlyHint: !['post_message', 'ack', 'update_thread_members'].includes(name) }
           }))
         });
       case 'tools/call': {
@@ -178,6 +229,7 @@ export async function startMockMoot({ agents, ingest = [], adminToken = 'admin-t
             if (!p.scopes.includes('moot:write')) throw new ApiError(403, 'forbidden', 'insufficient_scope');
             result = ack(p, args);
           } else if (name === 'post_message') result = postMessage(p, args, 'mcp');
+          else if (name === 'update_thread_members') result = updateThreadMembers(p, args);
           else return fail(-32602, `Unknown tool ${name}`);
           return reply({ content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent: result, isError: false });
         } catch (err) {
@@ -302,6 +354,8 @@ export async function startMockMoot({ agents, ingest = [], adminToken = 'admin-t
       if (path === '/v1/me') return sendJson(res, 200, { agent_id: p.agentId, kind: p.kind, can_write: p.canWrite, scopes: p.scopes, auth_type: 'static' });
       if (path === '/v1/messages' && req.method === 'POST') return sendJson(res, 201, postMessage(p, JSON.parse(raw), 'rest'));
       if (path === '/v1/messages' && req.method === 'GET') return sendJson(res, 200, readMessages(p, Object.fromEntries(url.searchParams)));
+      const members = /^\/v1\/threads\/([^/]+)\/members$/.exec(path);
+      if (members && req.method === 'POST') return sendJson(res, 200, updateThreadMembers(p, { ...JSON.parse(raw), thread_id: members[1] }));
       if (path === '/v1/acks' && req.method === 'POST') return sendJson(res, 200, ack(p, JSON.parse(raw)));
       return sendJson(res, 404, { error: { code: 'not_found', message: path } });
     } catch (err) {

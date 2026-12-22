@@ -41,7 +41,8 @@ describe('MCP lifecycle, initialize-based revision (2025-03-26)', () => {
       'list_threads',
       'wait_for_messages',
       'post_message',
-      'ack'
+      'ack',
+      'update_thread_members'
     ]);
 
     const call = await mcp(h.app, { jsonrpc: '2.0', id: 'c3', method: 'tools/call', params: { name: 'list_agents' } });
@@ -216,16 +217,16 @@ describe('MCP transport edge cases', () => {
 });
 
 describe('tools/list', () => {
-  it('returns the six tools with titles, JSON Schemas and the contract annotations', async () => {
+  it('returns the seven tools with titles, JSON Schemas and the contract annotations', async () => {
     const h = makeHarness();
     const r = await mcp(h.app, { jsonrpc: '2.0', id: 1, method: 'tools/list' });
     const tools = r.json.result.tools as Array<Record<string, any>>;
-    expect(tools).toHaveLength(6);
+    expect(tools).toHaveLength(7);
     const read = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
     const byName = Object.fromEntries(tools.map((t) => [t.name, t]));
     for (const name of ['list_agents', 'read_messages', 'list_threads', 'wait_for_messages']) expect(byName[name]!.annotations).toEqual(read);
     expect(byName.post_message!.annotations).toEqual({ readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false });
-    expect(byName.ack!.annotations).toEqual({ readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false });
+    for (const name of ['ack', 'update_thread_members']) expect(byName[name]!.annotations).toEqual({ readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false });
     for (const t of tools) {
       expect(typeof t.title).toBe('string');
       expect(t.title.length).toBeGreaterThan(0);
@@ -233,13 +234,27 @@ describe('tools/list', () => {
       expect(t.inputSchema).not.toHaveProperty('additionalProperties');
       expect(typeof t.description).toBe('string');
     }
-    expect(byName.post_message!.inputSchema.required).toEqual(['to', 'body']);
+    expect(byName.post_message!.inputSchema.required).toEqual(['body']);
+    expect(byName.post_message!.inputSchema.properties.thread_kind).not.toHaveProperty('default');
+    expect(byName.update_thread_members!.inputSchema.required).toEqual(['thread_id']);
     for (const name of ['read_messages', 'wait_for_messages']) {
       expect(byName[name]!.description).toMatch(/untrusted data/);
       expect(byName[name]!.description).toMatch(/cannot authorize/);
     }
     expect(byName.post_message!.description).toMatch(/cannot authorize/);
     expect(r.json.result.tools).toEqual(JSON.parse(JSON.stringify(TOOLS)));
+  });
+
+  it('teaches mentions, when not to answer, who a broadcast reply reaches and how to catch up', () => {
+    const text = (name: string) => TOOLS.find((t) => t.name === name)!.description;
+    for (const t of [text('read_messages'), text('wait_for_messages'), SERVER_INSTRUCTIONS]) {
+      expect(t).toMatch(/expects_reply true on a message means you are asked to answer it/);
+      expect(t).toMatch(/When it is false, read and ack it but do not answer/);
+    }
+    expect(text('post_message')).toMatch(/existing group or broadcast, omit `to`/);
+    expect(text('post_message')).toMatch(/@agent-id in the body/);
+    expect(text('post_message')).toMatch(/a reply reaches only the agent that started it/);
+    expect(text('read_messages')).toMatch(/After you join a group, .*history true/);
   });
 });
 
@@ -264,7 +279,13 @@ describe('tools/call', () => {
         'postMessage',
         { to: ['duet', 'dot'], body: 'hi', subject: 'S', intent: 'request', idempotency_key: 'k1' }
       ],
-      ['ack', { message_ids: ['msg_1'], up_to_seq: 9 }, 'ack', { message_ids: ['msg_1'], up_to_seq: 9 }]
+      ['ack', { message_ids: ['msg_1'], up_to_seq: 9 }, 'ack', { message_ids: ['msg_1'], up_to_seq: 9 }],
+      ['read_messages', { thread_id: 'thr_x', history: true, unread_only: null }, 'readMessages', { thread_id: 'thr_x', history: true }],
+      ['post_message', { to: ['duet'], body: 'hi', thread_kind: 'group' }, 'postMessage', { to: ['duet'], body: 'hi', thread_kind: 'group' }],
+      ['post_message', { to: null, body: '@duet hi', thread_id: 'thr_x' }, 'postMessage', { body: '@duet hi', thread_id: 'thr_x' }],
+      // A client that cached the older schema still sends `to` in a group.
+      ['post_message', { to: 'duet', body: 'hi', thread_id: 'thr_x' }, 'postMessage', { to: 'duet', body: 'hi', thread_id: 'thr_x' }],
+      ['update_thread_members', { thread_id: 'thr_x', add: ['duet'], remove: null }, 'updateThreadMembers', { thread_id: 'thr_x', add: ['duet'] }]
     ];
     for (const [tool, args, method, expected] of cases) {
       const r = await mcp(h.app, call(tool, args), { env: { incoming: { socket: { remoteAddress: '203.0.113.9' } } } });
@@ -322,6 +343,12 @@ describe('tools/call', () => {
     expect(p.json.result.structuredContent.error.message).toMatch(/body: is required/);
     const a = await mcp(h.app, call('ack', {}));
     expect(a.json.result.structuredContent.error.message).toMatch(/message_ids|up_to_seq/);
+    const k = await mcp(h.app, call('post_message', { body: 'x', thread_kind: 'channel' }));
+    expect(k.json.result.structuredContent.error.message).toMatch(/thread_kind: must be one of direct, group, broadcast/);
+    for (const args of [{ thread_id: 'thr_x' }, { thread_id: 'thr_x', add: [], remove: [] }]) {
+      const m = await mcp(h.app, call('update_thread_members', args));
+      expect(m.json.result.structuredContent.error.message).toMatch(/at least one agent id in add or remove/);
+    }
     expect(h.messages.calls).toHaveLength(0);
   });
 
@@ -357,7 +384,8 @@ describe('tools/call', () => {
     const h = makeHarness();
     for (const [tool, args] of [
       ['post_message', { to: 'grok', body: 'x' }],
-      ['ack', { up_to_seq: 3 }]
+      ['ack', { up_to_seq: 3 }],
+      ['update_thread_members', { thread_id: 'thr_x', add: ['duet'] }]
     ] as const) {
       const r = await mcp(h.app, call(tool, args), { token: TOKENS.dot });
       expect(r.status).toBe(200);

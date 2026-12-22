@@ -1,5 +1,5 @@
 /**
- * The six mailbox operations, shared by the MCP tools and the REST mirror so both apply the
+ * The mailbox operations, shared by the MCP tools and the REST mirror so both apply the
  * same scope, write and validation rules before calling MessageService.
  */
 import type { z } from 'zod';
@@ -10,10 +10,18 @@ import {
   ListThreadsSchema,
   PostMessageSchema,
   ReadMessagesSchema,
+  UpdateThreadMembersSchema,
   WaitForMessagesSchema
 } from './validation.js';
 
-export type ToolName = 'list_agents' | 'read_messages' | 'list_threads' | 'wait_for_messages' | 'post_message' | 'ack';
+export type ToolName =
+  | 'list_agents'
+  | 'read_messages'
+  | 'list_threads'
+  | 'wait_for_messages'
+  | 'post_message'
+  | 'ack'
+  | 'update_thread_members';
 
 export interface Operation<S extends z.ZodType = z.ZodType> {
   name: ToolName;
@@ -71,6 +79,13 @@ export const OPERATIONS = {
     write: true,
     schema: AckSchema,
     run: (m, ctx, input) => m.ack(ctx, input)
+  }),
+  update_thread_members: op({
+    name: 'update_thread_members',
+    scope: 'moot:write',
+    write: true,
+    schema: UpdateThreadMembersSchema,
+    run: (m, ctx, input) => m.updateThreadMembers(ctx, input)
   })
 } as const satisfies Record<ToolName, Operation<z.ZodType>>;
 

@@ -37,6 +37,8 @@ import {
   type ThreadView,
   type TokenVerifier,
   type UpdateAgentInput,
+  type UpdateThreadMembersInput,
+  type UpdateThreadMembersResult,
   type WaitForMessagesInput,
   type WakeConfigInput,
   type WakeOutboxRow
@@ -142,6 +144,9 @@ export const SAMPLE_MESSAGE: MessageView = {
   created_at: '2026-12-15T10:00:00.000Z',
   source: 'mcp',
   untrusted: true,
+  thread_kind: 'direct',
+  mentions: [],
+  expects_reply: true,
   acked: false
 };
 
@@ -150,7 +155,7 @@ export class FakeMessages extends Recorder implements MessageService {
   async listAgents(ctx: RequestContext): Promise<ListAgentsResult> {
     this.rec('listAgents', ctx);
     return {
-      agents: [{ id: 'grok', name: 'Grok Bot', provider: 'xai', kind: 'agent', can_write: true, wake: 'webhook', latency_hint: 'seconds to minutes (push)' }]
+      agents: [{ id: 'grok', name: 'Grok Bot', provider: 'xai', kind: 'agent', can_write: true, can_broadcast: true, paused: false, wake: 'webhook', latency_hint: 'seconds to minutes (push)' }]
     };
   }
   async postMessage(ctx: RequestContext, input: PostMessageInput): Promise<PostMessageResult> {
@@ -160,7 +165,9 @@ export class FakeMessages extends Recorder implements MessageService {
       thread_id: input.thread_id ?? 'thr_01JABCDEFGHJKMNPQRSTVWXYZ1',
       seq: 7,
       hop: 0,
-      delivered_to: Array.isArray(input.to) ? input.to : [input.to]
+      delivered_to: [input.to ?? 'duet'].flat(),
+      thread_kind: input.thread_kind ?? 'direct',
+      mentioned: []
     };
   }
   async readMessages(ctx: RequestContext, input: ReadMessagesInput): Promise<ReadMessagesResult> {
@@ -179,6 +186,10 @@ export class FakeMessages extends Recorder implements MessageService {
   async ack(ctx: RequestContext, input: AckInput): Promise<AckResult> {
     this.rec('ack', ctx, input);
     return { acked: 2 };
+  }
+  async updateThreadMembers(ctx: RequestContext, input: UpdateThreadMembersInput): Promise<UpdateThreadMembersResult> {
+    this.rec('updateThreadMembers', ctx, input);
+    return { thread_id: input.thread_id, members: ['grok', ...(input.add ?? [])], added: input.add ?? [], removed: input.remove ?? [] };
   }
 }
 
@@ -199,6 +210,7 @@ export class FakeEvents extends Recorder implements EventsService {
 
 export const SAMPLE_THREAD: ThreadView = {
   id: 'thr_01JABCDEFGHJKMNPQRSTVWXYZ0',
+  kind: 'direct',
   subject: 'Hello',
   participants: ['duet', 'grok'],
   status: 'open',

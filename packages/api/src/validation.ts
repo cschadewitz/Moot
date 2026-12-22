@@ -17,13 +17,16 @@ import {
   type PostMessageInput,
   type ReadMessagesInput,
   type Scope,
+  type ThreadKind,
   type UpdateAgentInput,
+  type UpdateThreadMembersInput,
   type WaitForMessagesInput,
   type WakeConfigInput,
   type WakeType
 } from '@moot/shared';
 
 const INTENT_VALUES = ['request', 'reply', 'info', 'question'] as const satisfies readonly Intent[];
+const THREAD_KIND_VALUES = ['direct', 'group', 'broadcast'] as const satisfies readonly ThreadKind[];
 const SCOPE_VALUES = ['moot:read', 'moot:write', 'moot:events'] as const satisfies readonly Scope[];
 const KIND_VALUES = ['agent', 'human', 'service'] as const satisfies readonly AgentKind[];
 const WAKE_VALUES = ['webhook', 'events', 'claude_fire', 'slack_nudge', 'poll'] as const satisfies readonly WakeType[];
@@ -67,6 +70,7 @@ export const ReadMessagesSchema = z.object({
   since_seq: opt(intField(0)),
   unread_only: opt(boolField()),
   thread_id: opt(idField()),
+  history: opt(boolField()),
   limit: opt(intField(1, LIMITS.readMaxLimit))
 });
 
@@ -87,10 +91,14 @@ const recipient = z
   .max(64, { error: 'must be at most 64 characters' });
 
 export const PostMessageSchema = z.object({
-  to: z.union([recipient, z.array(recipient, { error: 'must be an agent id or a list of agent ids' }).min(1, { error: 'must list at least one agent id' })], {
-    error: (iss: IssueLike) => (iss.input === undefined ? 'is required' : 'must be an agent id or a list of agent ids')
-  }),
+  /** Whether `to` is needed depends on the thread, so core decides. */
+  to: opt(
+    z.union([recipient, z.array(recipient, { error: 'must be an agent id or a list of agent ids' }).min(1, { error: 'must list at least one agent id' })], {
+      error: 'must be an agent id or a list of agent ids'
+    })
+  ),
   thread_id: opt(idField()),
+  thread_kind: opt(enumField(THREAD_KIND_VALUES)),
   subject: opt(stringField({ max: LIMITS.maxSubjectChars })),
   body: stringField({ min: 1 }),
   intent: opt(enumField(INTENT_VALUES)),
@@ -106,6 +114,13 @@ export const AckSchema = z
   .refine((v) => (v.message_ids?.length ?? 0) > 0 || v.up_to_seq !== undefined, {
     error: 'provide message_ids (a non-empty list) or up_to_seq'
   });
+
+const memberList = () =>
+  opt(z.array(recipient, typeError('a list of agent ids')).max(LIMITS.maxGroupMembers, { error: `must list at most ${LIMITS.maxGroupMembers} agent ids` }));
+
+export const UpdateThreadMembersSchema = z
+  .object({ thread_id: idField(), add: memberList(), remove: memberList() })
+  .refine((v) => (v.add?.length ?? 0) + (v.remove?.length ?? 0) > 0, { error: 'provide at least one agent id in add or remove' });
 
 // ---------------------------------------------------------------------------
 // Admin inputs. `null` is meaningful here (e.g. wake.secret: null clears the secret), so it is kept.
@@ -217,6 +232,7 @@ export type _ValidationFits = [
   Assert<Fits<z.output<typeof WaitForMessagesSchema>, WaitForMessagesInput>>,
   Assert<Fits<z.output<typeof PostMessageSchema>, PostMessageInput>>,
   Assert<Fits<z.output<typeof AckSchema>, AckInput>>,
+  Assert<Fits<z.output<typeof UpdateThreadMembersSchema>, UpdateThreadMembersInput>>,
   Assert<Fits<z.output<typeof CreateAgentSchema>, CreateAgentInput>>,
   Assert<Fits<z.output<typeof UpdateAgentSchema>, UpdateAgentInput>>,
   Assert<Fits<z.output<typeof WakeConfigSchema>, WakeConfigInput>>,

@@ -8,6 +8,7 @@ import {
   LIMITS,
   MootError,
   SETTING_DEFS,
+  THREAD_KINDS,
   type AckInput,
   type AgentKind,
   type CreateAgentInput,
@@ -15,6 +16,7 @@ import {
   type IngestKind,
   type Intent,
   type ListThreadsInput,
+  type OwnerPostInput,
   type PostMessageInput,
   type ReadMessagesInput,
   type Scope,
@@ -39,7 +41,7 @@ export function settingMax(key: SettingKey): number {
 const ACK_MAX_IDS = settingMax('ack_max_ids');
 
 const INTENT_VALUES = ['request', 'reply', 'info', 'question'] as const satisfies readonly Intent[];
-const THREAD_KIND_VALUES = ['direct', 'group', 'broadcast'] as const satisfies readonly ThreadKind[];
+const THREAD_KIND_VALUES = THREAD_KINDS as readonly [ThreadKind, ...ThreadKind[]];
 const SCOPE_VALUES = ['moot:read', 'moot:write', 'moot:events'] as const satisfies readonly Scope[];
 const KIND_VALUES = ['agent', 'human', 'service'] as const satisfies readonly AgentKind[];
 const WAKE_VALUES = ['webhook', 'events', 'claude_fire', 'slack_nudge', 'poll'] as const satisfies readonly WakeType[];
@@ -167,6 +169,7 @@ export const CreateAgentSchema = z.object({
   kind: enumField(KIND_VALUES),
   description: nullableString().optional(),
   can_write: boolField().optional(),
+  can_broadcast: boolField().optional(),
   wake: WakeConfigSchema.optional(),
   limits: LimitsSchema.optional()
 });
@@ -176,7 +179,9 @@ export const UpdateAgentSchema = z.object({
   provider: stringField({ min: 1, max: 100 }).optional(),
   description: nullableString().optional(),
   can_write: boolField().optional(),
+  can_broadcast: boolField().optional(),
   status: enumField(['active', 'disabled'] as const).optional(),
+  paused: boolField().optional(),
   limits: LimitsSchema.optional()
 });
 
@@ -187,6 +192,24 @@ export const IssueCredentialSchema = z.object({
 
 export const CloseThreadSchema = z.object({
   reason: stringField({ max: 500 }).optional()
+});
+
+const agentIdList = () => z.array(recipient, typeError('a list of agent ids'));
+
+export const OwnerPostSchema = z.object({
+  thread_id: idField().optional(),
+  thread_kind: enumField(THREAD_KIND_VALUES).optional(),
+  to: agentIdList().optional(),
+  /** The hard bound of the max_subject_chars setting; core applies the current value. */
+  subject: stringField({ max: 1000 }).optional(),
+  body: stringField({ min: 1 }),
+  idempotency_key: stringField({ min: 1, max: LIMITS.maxIdempotencyKeyChars }).optional()
+});
+
+/** Body of POST /admin/v1/threads/:id/members; the thread id comes from the path. */
+export const AdminThreadMembersSchema = z.object({
+  add: agentIdList().optional(),
+  remove: agentIdList().optional()
 });
 
 export const BindClientSchema = z.object({
@@ -249,5 +272,6 @@ export type _ValidationFits = [
   Assert<Fits<z.output<typeof CreateAgentSchema>, CreateAgentInput>>,
   Assert<Fits<z.output<typeof UpdateAgentSchema>, UpdateAgentInput>>,
   Assert<Fits<z.output<typeof WakeConfigSchema>, WakeConfigInput>>,
+  Assert<Fits<z.output<typeof OwnerPostSchema>, OwnerPostInput>>,
   Assert<Fits<z.output<typeof CreateIngestSourceSchema>, CreateIngestSourceInput>>
 ];

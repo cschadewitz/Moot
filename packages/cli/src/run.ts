@@ -4,8 +4,8 @@
  */
 import { readFileSync } from 'node:fs';
 import { Command, CommanderError, InvalidArgumentError, Option } from 'commander';
-import type { CreateAgentInput, Intent, PostMessageInput, Scope, ThreadKind, UpdateAgentInput, WakeConfigInput } from '@moot/shared';
-import { MootAdminClient, type UpdateIngestSourceInput } from './admin-client.js';
+import type { AdminListThreadsQuery, CreateAgentInput, Intent, PostMessageInput, Scope, ThreadKind, UpdateAgentInput, WakeConfigInput } from '@moot/shared';
+import { MootAdminClient, type SettingsChangesQuery, type UpdateIngestSourceInput } from './admin-client.js';
 import { ApplyAbortedError, applySeed, parseSeed, resolveSeedSecrets, type ApplyReport } from './apply.js';
 import { MootClient } from './client.js';
 import { defaultConfigPath, readConfigFile, resolveConfig, type CliConfigFile } from './config.js';
@@ -76,6 +76,18 @@ function listOpt(v: string, prev: string[] = []): string[] {
 function dailyCapOpt(v: string): number | 'none' {
   if (v.trim().toLowerCase() === 'none') return 'none';
   return intOpt(0)(v);
+}
+
+function daysOpt(v: string): number | 'all' {
+  if (v.trim().toLowerCase() === 'all') return 'all';
+  return intOpt(1, 3650)(v);
+}
+
+/** Settings are booleans, integers or agent ids; the server checks the value against the key. */
+function settingValue(key: string, v: string): boolean | number | string {
+  if (key === 'owner_agent_id') return v; // an agent may be called `true`
+  if (v === 'true' || v === 'false') return v === 'true';
+  return /^\d+$/.test(v) ? Number(v) : v;
 }
 
 function skipIntentsOpt(v: string): Intent[] {
@@ -358,11 +370,13 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
       .addOption(new Option('--kind <kind>', 'agent kind').choices(AGENT_KIND_VALUES).default('agent'))
       .option('--description <text>', 'description shown to other agents')
       .option('--read-only', 'the agent may read but not post or ack')
-  ).action(async (id: string, o: LimitOpts & { name: string; provider: string; kind: CreateAgentInput['kind']; description?: string; readOnly?: boolean }, cmd: Command) => {
+      .option('--no-broadcast', 'the agent may not start broadcast threads')
+  ).action(async (id: string, o: LimitOpts & { name: string; provider: string; kind: CreateAgentInput['kind']; description?: string; readOnly?: boolean; broadcast: boolean }, cmd: Command) => {
     const g = globals(cmd);
     const input: CreateAgentInput = { id, display_name: o.name, provider: o.provider, kind: o.kind };
     if (o.description !== undefined) input.description = o.description;
     if (o.readOnly) input.can_write = false;
+    if (!o.broadcast) input.can_broadcast = false;
     const limits = limitsFrom(o);
     if (limits) input.limits = limits;
     const r = await admin(g).createAgent(input);
@@ -377,8 +391,10 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
       .option('--description <text>', 'description ("" clears it)')
       .option('--can-write', 'allow the agent to post and ack')
       .option('--read-only', 'the agent may read but not post or ack')
+      .option('--broadcast', 'allow the agent to start broadcast threads')
+      .option('--no-broadcast', 'the agent may not start broadcast threads')
   ).action(
-    async (id: string, o: LimitOpts & { name?: string; provider?: string; description?: string; canWrite?: boolean; readOnly?: boolean }, cmd: Command) => {
+    async (id: string, o: LimitOpts & { name?: string; provider?: string; description?: string; canWrite?: boolean; readOnly?: boolean; broadcast?: boolean }, cmd: Command) => {
       const g = globals(cmd);
       if (o.canWrite && o.readOnly) throw new UsageError('use only one of --can-write and --read-only');
       const input: UpdateAgentInput = {};
@@ -387,6 +403,7 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
       if (o.description !== undefined) input.description = o.description === '' ? null : o.description;
       if (o.canWrite) input.can_write = true;
       if (o.readOnly) input.can_write = false;
+      if (o.broadcast !== undefined) input.can_broadcast = o.broadcast;
       const limits = limitsFrom(o);
       if (limits) input.limits = limits;
       if (Object.keys(input).length === 0) throw new UsageError('nothing to update: give at least one option (see --help)');
@@ -395,15 +412,17 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
     }
   );
 
-  for (const [verb, status] of [
-    ['disable', 'disabled'],
-    ['enable', 'active']
+  for (const [verb, description, change] of [
+    ['disable', 'Disable an agent', { status: 'disabled' }],
+    ['enable', 'Re-enable an agent', { status: 'active' }],
+    ['pause', 'Pause an agent: it can read but not post, and is not woken', { paused: true }],
+    ['resume', 'Resume a paused agent', { paused: false }]
   ] as const) {
-    sub(agentsCmd, verb, `${verb === 'disable' ? 'Disable' : 'Re-enable'} an agent`, ADMIN)
+    sub(agentsCmd, verb, description, ADMIN)
       .argument('<id>', 'agent id')
       .action(async (id: string, _o, cmd: Command) => {
         const g = globals(cmd);
-        const r = await admin(g).updateAgent(id, { status });
+        const r = await admin(g).updateAgent(id, change);
         print(g, r, () => fmt.formatAdminAgent(r));
       });
   }
@@ -595,6 +614,54 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
       print(g, { ok: true, deleted: id }, () => `Deleted ingest source ${fmt.clean(id)}\n`);
     });
 
+  // admin settings
+  const settingsCmd = sub(adminCmd, 'settings', 'Change limits and other settings while Moot runs', ADMIN);
+  sub(settingsCmd, 'list', 'List every setting with its value and default', ADMIN).action(async (_o, cmd: Command) => {
+    const g = globals(cmd);
+    const r = await admin(g).listSettings();
+    print(g, r, () => fmt.formatSettings(r.settings));
+  });
+  const updateSettings = async (cmd: Command, patch: Record<string, unknown>): Promise<void> => {
+    const g = globals(cmd);
+    const r = await admin(g).updateSettings(patch);
+    print(g, r, () => fmt.formatSettings(r.settings.filter((s) => Object.hasOwn(patch, s.key))));
+  };
+  sub(settingsCmd, 'set', 'Change a setting (true or false, a whole number, or an agent id)', ADMIN)
+    .argument('<key>', 'setting, as shown by list')
+    .argument('<value>', 'new value')
+    .action((key: string, value: string, _o, cmd: Command) => updateSettings(cmd, { [key]: settingValue(key, value) }));
+  sub(settingsCmd, 'reset', 'Set settings back to their defaults', ADMIN)
+    .argument('<keys...>', 'settings, as shown by list')
+    .action((keys: string[], _o, cmd: Command) => updateSettings(cmd, Object.fromEntries(keys.map((k) => [k, null]))));
+  sub(settingsCmd, 'changes', 'Show who changed settings and agents, newest first', ADMIN)
+    .option('--key <key>', 'only this setting')
+    .option('--agent <id>', 'only this agent')
+    .option('--limit <n>', 'rows to show', intOpt(1))
+    .option('--before-id <id>', 'only rows older than this id (paging)', intOpt(1))
+    .action(async (o: { key?: string; agent?: string; limit?: number; beforeId?: number }, cmd: Command) => {
+      const g = globals(cmd);
+      if (o.key !== undefined && o.agent !== undefined) throw new UsageError('use only one of --key and --agent');
+      const q: SettingsChangesQuery = { limit: o.limit, before_id: o.beforeId };
+      if (o.key !== undefined) Object.assign(q, { target_type: 'setting', target: o.key });
+      if (o.agent !== undefined) Object.assign(q, { target_type: 'agent', target: o.agent });
+      const r = await admin(g).listSettingsChanges(q);
+      print(g, r, () => fmt.formatSettingsChanges(r.changes));
+    });
+
+  // admin stats / health
+  sub(adminCmd, 'stats', 'Show message counts, sizes and response times (--json adds the daily numbers)', ADMIN)
+    .option('--days <n|all>', 'how many days to look back, today included, or all (server default 30)', daysOpt)
+    .action(async (o: { days?: number | 'all' }, cmd: Command) => {
+      const g = globals(cmd);
+      const r = await admin(g).getStats(o.days);
+      print(g, r, () => fmt.formatStats(r));
+    });
+  sub(adminCmd, 'health', 'Show whether each agent is reachable and keeping up', ADMIN).action(async (_o, cmd: Command) => {
+    const g = globals(cmd);
+    const r = await admin(g).listAgentHealth();
+    print(g, r, () => fmt.formatHealth(r.agents));
+  });
+
   // admin audit / wakes
   sub(adminCmd, 'audit', 'Show the audit log, newest first', ADMIN)
     .option('--agent <id>', 'only this agent')
@@ -617,7 +684,19 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
     });
 
   // admin thread
-  const threadCmd = sub(adminCmd, 'thread', 'Inspect, close or reopen a thread', ADMIN);
+  const threadCmd = sub(adminCmd, 'thread', 'List, inspect, close or reopen threads', ADMIN).alias('threads');
+  sub(threadCmd, 'list', 'List every thread, newest activity first', ADMIN)
+    .addOption(new Option('--status <status>', 'only this status').choices(['open', 'closed']))
+    .addOption(new Option('--kind <kind>', 'only this kind').choices(THREAD_KIND_VALUES))
+    .option('--agent <id>', 'only threads this agent takes part in')
+    .option('--limit <n>', 'threads per page', intOpt(1))
+    .option('--before <cursor>', 'cursor from a previous page')
+    .action(async (o: Omit<AdminListThreadsQuery, 'agent_id'> & { agent?: string }, cmd: Command) => {
+      const g = globals(cmd);
+      const { agent, ...q } = o;
+      const r = await admin(g).listThreads({ ...q, agent_id: agent });
+      print(g, r, () => fmt.formatAdminThreads(r));
+    });
   sub(threadCmd, 'show', 'Show a thread with every message and its delivery state', ADMIN)
     .argument('<id>', 'thread id')
     .action(async (id: string, _o, cmd: Command) => {

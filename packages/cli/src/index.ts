@@ -6,6 +6,7 @@ export {
   type CreatedIngestSource,
   type UpdateIngestSourceInput,
   type AuditQuery,
+  type SettingsChangesQuery,
   type WakesQuery
 } from './admin-client.js';
 export { HttpClient, normalizeBaseUrl, type HttpClientOptions, type RequestOptions } from './http.js';

@@ -1,6 +1,6 @@
 import { MootError } from '@moot/shared';
 import { describe, expect, it } from 'vitest';
-import { adminAgent, http, makeHarness } from './fakes.js';
+import { adminAgent, http, makeHarness, SAMPLE_SETTING } from './fakes.js';
 
 const ADMIN = 'test-admin-token';
 const admin = (h: ReturnType<typeof makeHarness>, method: string, path: string, body?: unknown) =>
@@ -165,6 +165,127 @@ describe('admin routes', () => {
     const purge = await admin(h, 'POST', '/admin/v1/purge');
     expect(purge.status).toBe(200);
     expect(purge.json).toEqual({ bodies_purged: 1, audit_rows_deleted: 2, outbox_rows_deleted: 3 });
+  });
+
+  it('agents: pass can_broadcast and paused through', async () => {
+    const h = makeHarness();
+    await admin(h, 'POST', '/admin/v1/agents', { id: 'x', display_name: 'X', provider: 'p', kind: 'agent', can_broadcast: false });
+    expect(h.core.last().args).toEqual([{ id: 'x', display_name: 'X', provider: 'p', kind: 'agent', can_broadcast: false }]);
+    for (const patch of [{ paused: true }, { paused: false, can_broadcast: true }]) {
+      expect((await admin(h, 'PATCH', '/admin/v1/agents/x', patch)).status).toBe(200);
+      expect(h.core.last().args).toEqual(['x', patch]);
+    }
+    const n = h.core.calls.length;
+    expect((await admin(h, 'PATCH', '/admin/v1/agents/x', { paused: 'yes' })).status).toBe(400);
+    expect((await admin(h, 'PATCH', '/admin/v1/agents/x', { can_broadcast: null })).status).toBe(400);
+    expect(h.core.calls).toHaveLength(n);
+  });
+
+  it('settings: list, update (null kept, keys left to core) and core errors', async () => {
+    const h = makeHarness();
+    const list = await admin(h, 'GET', '/admin/v1/settings');
+    expect(list.status).toBe(200);
+    expect(list.json).toEqual({ settings: [SAMPLE_SETTING] });
+    // The bearer token leaves actor unset, which services record as admin-token.
+    expect(h.settings.last().ctx).toEqual({ ip: null });
+
+    const patch = { max_hops: 8, paused: null, not_a_setting: 'x' };
+    const updated = await admin(h, 'PATCH', '/admin/v1/settings', patch);
+    expect(updated.status).toBe(200);
+    expect(updated.json).toEqual({ settings: [SAMPLE_SETTING] });
+    expect(h.settings.last()).toMatchObject({ method: 'update', args: [patch] });
+
+    h.settings.failNext = new MootError('invalid_request', 'Unknown setting not_a_setting');
+    expect((await admin(h, 'PATCH', '/admin/v1/settings', patch)).status).toBe(400);
+    const n = h.settings.calls.length;
+    expect((await admin(h, 'PATCH', '/admin/v1/settings', [1])).status).toBe(400);
+    expect((await admin(h, 'PATCH', '/admin/v1/settings')).status).toBe(400);
+    expect(h.settings.calls).toHaveLength(n);
+  });
+
+  it('settings/changes: parses the query', async () => {
+    const h = makeHarness();
+    const r = await admin(h, 'GET', '/admin/v1/settings/changes?limit=5&before_id=9&target_type=agent&target=grok');
+    expect(r.status).toBe(200);
+    expect(r.json.changes).toHaveLength(1);
+    expect(h.settings.last()).toMatchObject({ method: 'changes', args: [{ limit: 5, before_id: 9, target_type: 'agent', target: 'grok' }] });
+    await admin(h, 'GET', '/admin/v1/settings/changes');
+    expect(h.settings.last().args).toEqual([{}]);
+    expect((await admin(h, 'GET', '/admin/v1/settings/changes?target_type=thread')).status).toBe(400);
+    expect((await admin(h, 'GET', '/admin/v1/settings/changes?limit=0')).status).toBe(400);
+  });
+
+  it('stats: days is a number, all, or left to the default', async () => {
+    const h = makeHarness();
+    for (const [query, input] of [['?days=7', { days: 7 }], ['?days=all', { days: null }], ['', {}]] as const) {
+      const r = await admin(h, 'GET', `/admin/v1/stats${query}`);
+      expect(r.status).toBe(200);
+      expect(h.stats.last()).toEqual({ method: 'messages', ctx: { ip: null }, args: [input] });
+    }
+    for (const bad of ['0', '3651', '-1', '1.5', 'week']) expect((await admin(h, 'GET', `/admin/v1/stats?days=${bad}`)).status).toBe(400);
+    expect(h.stats.calls).toHaveLength(3);
+  });
+
+  it('health/agents: lists agent health', async () => {
+    const h = makeHarness();
+    const r = await admin(h, 'GET', '/admin/v1/health/agents');
+    expect(r.status).toBe(200);
+    expect(r.json.agents[0]).toMatchObject({ agent_id: 'grok', level: 'warning', reasons: ['Never seen.'] });
+  });
+
+  it('threads: list with filters', async () => {
+    const h = makeHarness();
+    const r = await admin(h, 'GET', '/admin/v1/threads?limit=5&before=abc&status=open&kind=group&agent_id=grok');
+    expect(r.status).toBe(200);
+    expect(r.json.threads).toHaveLength(1);
+    expect(r.json.next_cursor).toBe('next');
+    expect(h.core.last()).toMatchObject({ method: 'listThreads', args: [{ limit: 5, before: 'abc', status: 'open', kind: 'group', agent_id: 'grok' }] });
+    await admin(h, 'GET', '/admin/v1/threads');
+    expect(h.core.last().args).toEqual([{}]);
+    expect((await admin(h, 'GET', '/admin/v1/threads?kind=secret')).status).toBe(400);
+    expect((await admin(h, 'GET', '/admin/v1/threads?status=purged')).status).toBe(400);
+  });
+
+  it('threads/messages: posts as the owner', async () => {
+    const h = makeHarness();
+    const input = { thread_kind: 'group', to: ['grok', 'duet'], subject: 'Plan', body: '@grok hello', idempotency_key: 'k1' };
+    const r = await admin(h, 'POST', '/admin/v1/threads/messages', { ...input, from: 'duet' });
+    expect(r.status).toBe(201);
+    expect(r.json.message_id).toBe('msg_owner');
+    expect(h.core.last()).toEqual({ method: 'postAsOwner', ctx: { ip: null }, args: [input] });
+    for (const bad of [{ thread_id: 'thr_1' }, { body: '' }, { body: 'x', to: 'grok' }, { body: 'x', thread_kind: 'secret' }]) {
+      expect((await admin(h, 'POST', '/admin/v1/threads/messages', bad)).status).toBe(400);
+    }
+    h.core.failNext = new MootError('thread_closed', 'Thread is closed');
+    expect((await admin(h, 'POST', '/admin/v1/threads/messages', { body: 'x', thread_id: 'thr_1' })).status).toBe(409);
+    expect(h.core.calls).toHaveLength(2);
+  });
+
+  it('threads/:id/members: the thread comes from the path', async () => {
+    const h = makeHarness();
+    const r = await admin(h, 'POST', '/admin/v1/threads/thr_9/members', { add: ['dot'], remove: ['duet'], thread_id: 'thr_other' });
+    expect(r.status).toBe(200);
+    expect(r.json).toEqual({ thread_id: 'thr_9', members: ['casey', 'grok'], added: ['dot'], removed: ['duet'] });
+    expect(h.core.last()).toMatchObject({ method: 'updateThreadMembers', args: [{ thread_id: 'thr_9', add: ['dot'], remove: ['duet'] }] });
+    expect((await admin(h, 'POST', '/admin/v1/threads/thr_9/members', { add: 'dot' })).status).toBe(400);
+  });
+
+  it('new routes need the admin token', async () => {
+    const h = makeHarness();
+    for (const [method, path] of [
+      ['GET', '/admin/v1/settings'],
+      ['PATCH', '/admin/v1/settings'],
+      ['GET', '/admin/v1/settings/changes'],
+      ['GET', '/admin/v1/stats'],
+      ['GET', '/admin/v1/health/agents'],
+      ['GET', '/admin/v1/threads'],
+      ['POST', '/admin/v1/threads/messages'],
+      ['POST', '/admin/v1/threads/thr_1/members']
+    ] as const) {
+      // An agent credential, not the admin token.
+      expect((await http(h.app, method, path, method === 'GET' ? {} : { body: { body: 'x' } })).status).toBe(401);
+    }
+    expect([...h.core.calls, ...h.settings.calls, ...h.stats.calls, ...h.health.calls]).toHaveLength(0);
   });
 
   it('oauth clients: list, bind (string or null), delete', async () => {

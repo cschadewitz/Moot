@@ -38,7 +38,7 @@ export interface MootConfig {
   /**
    * Azure Front Door profile ID (its X-Azure-FDID header value). When set, the api answers 403 to every request
    * except /healthz and /readyz that does not carry this exact header, so only traffic through that profile is
-   * served. Pair it with an origin IP restriction (infra/terraform does both).
+   * served. Pair it with an origin IP restriction.
    */
   frontDoorId: string | null;
   /** Dev only: allow callbacks/wake URLs that resolve to private addresses. */

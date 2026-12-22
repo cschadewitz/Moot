@@ -136,7 +136,7 @@ variable "database_url" {
 }
 
 variable "database_host" {
-  description = "Origin database hostname (alternative to database_url). Must be reachable from Cloudflare over the internet with TLS, e.g. Neon, Supabase, or the Azure Flexible Server from infra/terraform."
+  description = "Origin database hostname (alternative to database_url). Must be reachable from Cloudflare over the internet with TLS, e.g. the direct connection host of a Supabase project."
   type        = string
   default     = null
 
@@ -164,7 +164,7 @@ variable "database_name" {
 }
 
 variable "database_user" {
-  description = "Origin database user (used with database_host). Moot needs DDL rights on its database for migrations."
+  description = "Origin database user (used with database_host). Row access is enough when migrate_on_start is false and the migration job runs as another role; otherwise it also needs DDL rights."
   type        = string
   default     = null
 }
@@ -536,7 +536,7 @@ variable "email_routing_manage_zone" {
 }
 
 variable "moot_ingest_base_url" {
-  description = "Base URL of the Moot deployment the email relay posts to. Null means this deployment's PUBLIC_BASE_URL; set it to use the relay in front of another deployment (e.g. the Azure one)."
+  description = "Base URL of the Moot deployment the email relay posts to. Null means this deployment's PUBLIC_BASE_URL; set it to use the relay in front of another deployment."
   type        = string
   default     = null
 

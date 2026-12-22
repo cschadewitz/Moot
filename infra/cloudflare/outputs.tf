@@ -41,7 +41,7 @@ output "owner_secret" {
 }
 
 output "encryption_key" {
-  description = "MOOT_ENCRYPTION_KEY. Keep a copy: another deployment sharing this database (e.g. the Azure one) must use the same key."
+  description = "MOOT_ENCRYPTION_KEY. Keep a copy: another deployment sharing this database must use the same key."
   value       = local.secrets.encryption_key
   sensitive   = true
 }

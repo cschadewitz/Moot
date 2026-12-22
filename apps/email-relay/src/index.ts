@@ -6,7 +6,7 @@
  * (mx.cloudflare.net), and rejects the mail unless they are available and pass. It then parses the message and
  * posts it to Moot's `/ingest/email/<sourceId>` in the json_hmac format with an `X-Moot-Signature` header
  * (contracts/ingest.md). Moot checks the sender, SPF, DKIM alignment and the Moot address again, and posts the
- * text as the source's agent. Works in front of either deployment (Cloudflare or Azure).
+ * text as the source's agent. Works in front of any Moot deployment.
  *
  * Bindings:
  *   MOOT_INGEST_URL     https://<moot>/ingest/email/<ing_...> (plain text)

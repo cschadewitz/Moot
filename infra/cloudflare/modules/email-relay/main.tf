@@ -1,5 +1,5 @@
-# Email Routing -> this Email Worker -> Moot /ingest/email/<id> (json_hmac). Works in front of the Cloudflare or
-# the Azure deployment: only ingest_url differs.
+# Email Routing -> this Email Worker -> Moot /ingest/email/<id> (json_hmac). Works in front of any Moot
+# deployment: only ingest_url differs.
 
 resource "cloudflare_email_routing_settings" "this" {
   count   = var.manage_zone ? 1 : 0

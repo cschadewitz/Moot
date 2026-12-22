@@ -55,7 +55,7 @@ services:
       retries: 30
     restart: unless-stopped
 
-  # One-shot, like the migration job in Azure: creates the database roles (as the admin), applies the
+  # One-shot, the same job a deployment runs: creates the database roles (as the admin), applies the
   # migrations (as moot_migrator) and grants the app roles row access. The apps never migrate.
   migrate:
     build: *moot-build

@@ -3,12 +3,15 @@ import { safeEqual } from '@moot/shared';
 import { isLocalHttpIssuer, LIFETIME, randomId } from './util.js';
 
 /**
- * Owner session cookie, CSRF tokens and GitHub sign-in state, all HMAC-SHA256 with MOOT_SESSION_SECRET
- * under distinct labels so one kind of value can never stand in for another.
+ * Owner session cookies (one for the authorize page, one for the admin pages), CSRF tokens and GitHub sign-in
+ * state, all HMAC-SHA256 with MOOT_SESSION_SECRET under distinct labels so one kind of value can never stand in
+ * for another.
  */
 export const SESSION_COOKIE = 'moot_owner';
+export const ADMIN_SESSION_COOKIE = 'moot_admin';
 export const GITHUB_NONCE_COOKIE = 'moot_gh';
 const COOKIE_PATH = '/oauth';
+const ADMIN_COOKIE_PATH = '/admin';
 
 function mac(secret: string, label: string, data: string): string {
   return createHmac('sha256', secret).update(`moot-oauth:${label}\n${data}`).digest('base64url');
@@ -40,15 +43,24 @@ export interface SessionPayload {
   sid: string;
 }
 
+export type AdminSignInMethod = 'github' | 'password';
+
+export interface AdminSessionPayload extends SessionPayload {
+  method: AdminSignInMethod;
+}
+
+/** What a GitHub sign-in is for, and where it goes next: an authorize query, or a path under /admin. */
+export type GithubSignInTarget = { surface: 'authorize'; query: string } | { surface: 'admin'; returnTo: string };
+
 export class SessionManager {
   constructor(
     private readonly secret: string,
     private readonly issuer: string
   ) {}
 
-  private cookieAttrs(maxAge: number): string {
+  private cookieAttrs(maxAge: number, path = COOKIE_PATH): string {
     const secure = isLocalHttpIssuer(this.issuer) ? '' : '; Secure';
-    return `; Path=${COOKIE_PATH}; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure}`;
+    return `; Path=${path}; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure}`;
   }
 
   /** New signed session value and its Set-Cookie header. */
@@ -75,20 +87,47 @@ export class SessionManager {
     return safeEqual(token, this.csrfToken(session, clientId));
   }
 
-  /** GitHub sign-in: signed state carrying the pending authorize query, bound to a nonce cookie. */
-  githubState(query: string, now: Date): { state: string; setCookie: string } {
+  /** New admin session: the Set-Cookie header. */
+  createAdmin(method: AdminSignInMethod, now: Date): string {
+    const payload: AdminSessionPayload = { exp: Math.floor(now.getTime() / 1000) + LIFETIME.adminSessionSeconds, sid: randomId(12), method };
+    const value = sign(this.secret, 'admin-session', payload as unknown as Record<string, unknown>);
+    return `${ADMIN_SESSION_COOKIE}=${value}${this.cookieAttrs(LIFETIME.adminSessionSeconds, ADMIN_COOKIE_PATH)}`;
+  }
+
+  /** The payload when the value is an unexpired admin session made with `method`; otherwise null. */
+  verifyAdmin(value: string | undefined | null, method: AdminSignInMethod, now: Date): AdminSessionPayload | null {
+    const p = unsign<AdminSessionPayload>(this.secret, 'admin-session', value);
+    if (!p || typeof p.exp !== 'number' || typeof p.sid !== 'string' || p.method !== method) return null;
+    return p.exp * 1000 > now.getTime() ? p : null;
+  }
+
+  clearAdmin(): string {
+    return `${ADMIN_SESSION_COOKIE}=${this.cookieAttrs(0, ADMIN_COOKIE_PATH)}`;
+  }
+
+  adminCsrfToken(session: string): string {
+    return mac(this.secret, 'admin-csrf', session);
+  }
+
+  /**
+   * GitHub sign-in: signed state carrying what the sign-in is for, bound to a nonce cookie. The cookie is read by
+   * the callback, so its path is /oauth also when a page under /admin sets it.
+   */
+  githubState(target: GithubSignInTarget, now: Date): { state: string; setCookie: string } {
     const nonce = randomId(16);
-    const state = sign(this.secret, 'github-state', { q: query, n: nonce, exp: Math.floor(now.getTime() / 1000) + LIFETIME.githubStateSeconds });
+    const state = sign(this.secret, 'github-state', { t: target, n: nonce, exp: Math.floor(now.getTime() / 1000) + LIFETIME.githubStateSeconds });
     return { state, setCookie: `${GITHUB_NONCE_COOKIE}=${nonce}${this.cookieAttrs(LIFETIME.githubStateSeconds)}` };
   }
 
-  /** Returns the authorize query when the state is authentic, unexpired and matches the nonce cookie. */
-  checkGithubState(state: string | undefined | null, nonceCookie: string | undefined | null, now: Date): string | null {
-    const p = unsign<{ q?: unknown; n?: unknown; exp?: unknown }>(this.secret, 'github-state', state);
-    if (!p || typeof p.q !== 'string' || typeof p.n !== 'string' || typeof p.exp !== 'number') return null;
+  /** Returns what the sign-in is for when the state is authentic, unexpired and matches the nonce cookie. */
+  checkGithubState(state: string | undefined | null, nonceCookie: string | undefined | null, now: Date): GithubSignInTarget | null {
+    const p = unsign<{ t?: Record<string, unknown>; n?: unknown; exp?: unknown }>(this.secret, 'github-state', state);
+    if (!p || typeof p.n !== 'string' || typeof p.exp !== 'number') return null;
     if (p.exp * 1000 <= now.getTime()) return null;
     if (!nonceCookie || !safeEqual(nonceCookie, p.n)) return null;
-    return p.q;
+    if (p.t?.surface === 'authorize' && typeof p.t.query === 'string') return { surface: 'authorize', query: p.t.query };
+    if (p.t?.surface === 'admin' && typeof p.t.returnTo === 'string') return { surface: 'admin', returnTo: p.t.returnTo };
+    return null;
   }
 
   clearGithubNonce(): string {

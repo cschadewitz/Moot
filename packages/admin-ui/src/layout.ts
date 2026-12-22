@@ -34,7 +34,7 @@ th { font-weight: 600; white-space: nowrap; } .num { text-align: right; font-var
 label { display: block; font-weight: 600; margin: 0.75rem 0 0.25rem; }
 input:not([type=checkbox]):not([type=radio]), select, textarea { font: inherit; width: 100%; max-width: 32rem; padding: 0.45rem 0.55rem; border: 1px solid #8888; border-radius: 6px; background: Field; color: FieldText; }
 button { font: inherit; padding: 0.45rem 0.9rem; border: 1px solid #8888; border-radius: 6px; background: ButtonFace; color: ButtonText; cursor: pointer; }
-button.primary { background: #0969da; border-color: #0969da; color: #fff; } button.danger { color: var(--bad); }
+button.primary { background: #0969da; border-color: #0969da; color: #fff; } button.danger { background: Canvas; color: var(--bad); }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .notice { border: 1px solid var(--line); border-left: 4px solid var(--good); border-radius: 6px; padding: 0.6rem 0.8rem; margin: 0 0 1rem; }
 .notice.error { border-left-color: var(--bad); }

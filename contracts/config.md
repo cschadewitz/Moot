@@ -4,7 +4,7 @@
 
 | Variable | Required | Default | Meaning |
 |---|---|---|---|
-| `DATABASE_URL` | yes | | `postgres://user:pass@host:5432/db`. Add `?sslmode=require` on Azure |
+| `DATABASE_URL` | yes | | `postgres://user:pass@host:5432/db`. Add `?sslmode=require` for a database across a network |
 | `PUBLIC_BASE_URL` | yes | | Public origin without trailing slash; OAuth issuer and resource base |
 | `PORT` | | `8080` | HTTP port (api role) |
 | `MOOT_ROLE` | | `all` | `api` (HTTP only), `dispatcher` (wake loop + maintenance, no HTTP except health), `all` (both; local) |
@@ -18,7 +18,7 @@
 | `MOOT_NOTIFY_AGENT` | | | Agent id that receives owner alerts |
 | `MOOT_RETENTION_BODY_DAYS` | | `30` | Message body retention |
 | `MOOT_RETENTION_AUDIT_DAYS` | | `180` | Audit retention |
-| `MOOT_TRUST_PROXY` | | `false` | Use `X-Forwarded-For` for the client IP (set `true` on Azure Container Apps) |
+| `MOOT_TRUST_PROXY` | | `false` | Use `X-Forwarded-For` for the client IP (set `true` when the Node server is behind a reverse proxy; leave unset on Cloudflare) |
 | `MOOT_PROXY_HOPS` | | `1` | With `MOOT_TRUST_PROXY=true`: trusted proxies, so the client IP is the N-th `X-Forwarded-For` entry from the right (2 behind Front Door + Container Apps). See auth.md "Client IP" |
 | `MOOT_ALLOW_PRIVATE_CALLBACKS` | | `false` | Dev only: allow wake/callback URLs on private networks |
 | `MOOT_ALLOW_HTTP_CALLBACKS` | | `false` | Dev only: allow `http://` wake/callback URLs |
@@ -109,33 +109,25 @@ keys from `~/.config/moot/config.json` (`{ "url", "token", "admin_token" }`); fl
 override. Global `--json` prints raw JSON. Exit codes: 0 ok, 1 usage, 2 HTTP/API error (prints `code: message`),
 3 network error.
 
-## Azure deployment (infra/terraform)
+## Cloudflare deployment (infra/cloudflare)
 
-Resources (one resource group, one region, variable-driven names):
-- Log Analytics workspace; Container Apps environment (Consumption) in a VNet.
-- Networking (default): VNet with a `/23` environment subnet and a `/28` subnet delegated to PostgreSQL, private DNS
-  zone. Or bring your own subnets and zone. A public database is opt-in (`postgres_public_access`), and the broad
-  "allow Azure services" firewall rule needs a second explicit opt-in (`postgres_allow_azure_services`).
-- Azure Container Registry (Basic) for the image (or a variable to use an external image).
-- One user-assigned managed identity per role (`api`, `dispatcher`, `migrate`), each with `AcrPull` and
-  `Key Vault Secrets User` scoped to the individual secrets that role reads (never the whole vault).
-- Key Vault (RBAC mode) holding: `postgres-admin-url`, `database-url-migrator`, `database-url-api`,
-  `database-url-dispatcher`, `encryption-key`, `session-secret`, `admin-token`, `owner-secret`, optional
-  `github-client-secret`, and any `wake-secret-*`. Terraform generates the random ones (`random_password`,
-  `random_bytes`) unless provided.
-- Azure Database for PostgreSQL Flexible Server 16 (Burstable B1ms by default), database `moot`, TLS required.
-  Logins: the server admin (migration job only), `moot_migrator` (owns the schema), `moot_api` and `moot_dispatcher`
-  (row access only; contracts/database.md, "Roles").
-- Container Apps job `moot-migrate` (manual trigger, `node apps/server/dist/migrate-job.js`): `DATABASE_URL` (migrator),
-  `MOOT_DB_ADMIN_URL`, `MOOT_DB_RUNTIME_URL_API`, `MOOT_DB_RUNTIME_URL_DISPATCHER`. Run after every apply that changes
-  the image.
-- Container App `moot-api`: ingress external, target port 8080, min 1 / max 3 replicas, HTTP scale rule, liveness `/healthz`,
-  readiness `/readyz`, `MOOT_ROLE=api`, `MOOT_MIGRATE_ON_START=false`, `MOOT_TRUST_PROXY=true`, `MOOT_PROXY_HOPS` 1.
-  Secrets: `database-url-api`, `encryption-key`, `session-secret`, `admin-token`, `owner-secret`, `github-client-secret`.
-- Container App `moot-dispatcher`: no ingress, exactly 1 replica, `MOOT_ROLE=dispatcher`, `MOOT_MIGRATE_ON_START=false`.
-  Secrets: `database-url-dispatcher`, `encryption-key`, `wake-secret-*`.
-- `PUBLIC_BASE_URL` = custom domain if set, else the Front Door endpoint if on, else the api app's default FQDN.
-- Optional: custom domain + managed certificate; Azure Front Door Standard with WAF (off by default). With Front Door,
-  `moot-api` ingress allows only `front_door_origin_ipv4_cidrs` (AzureFrontDoor.Backend), `MOOT_FRONT_DOOR_ID` is the
-  profile's ID, and only then `MOOT_PROXY_HOPS=2`.
-- Outputs: MCP URL, REST base URL, Key Vault name, ACR login server, commands to push the image and read the admin token.
+- One Worker (`worker_name`, default `moot`) from the bundle `apps/worker/dist/worker.js`, flag `nodejs_compat`. It
+  serves every HTTP route, and does the dispatcher's work from a cron trigger every minute plus one pass after a post.
+- Hyperdrive config `<worker_name>-db` to the external PostgreSQL (Supabase, direct connection host), query caching
+  off. Bound as `HYPERDRIVE`; the Worker takes its database URL from it. It is only ever replaced, never updated in
+  place.
+- Database logins: `moot_migrator` (owns the schema, used only by the migration job) and `moot_runtime` (row access
+  only, used by the Worker); contracts/database.md, "Roles". Both are created by hand in Supabase; Terraform does not
+  manage the database.
+- Migration job: `node apps/server/dist/migrate-job.js`, run before every apply, outside Cloudflare, with
+  `DATABASE_URL` (migrator), `MOOT_DB_RUNTIME_URL_WORKER` (the role to grant) and `NODE_EXTRA_CA_CERTS` (the
+  provider's certificate). The Worker runs with `MOOT_MIGRATE_ON_START=false` and answers 503 while a migration is
+  pending.
+- Secret bindings: `MOOT_ENCRYPTION_KEY`, `MOOT_SESSION_SECRET`, `MOOT_ADMIN_TOKEN`, `MOOT_OWNER_SECRET`, optional
+  `MOOT_GITHUB_CLIENT_SECRET`, and one per entry of `wake_secrets`. Terraform generates the first four unless given.
+- Plain bindings: the other settings above that the configuration exposes, plus `extra_vars` (for example
+  `MOOT_BUILD_COMMIT`). `MOOT_ALLOW_PRIVATE_CALLBACKS` and `MOOT_ALLOW_HTTP_CALLBACKS` are refused.
+- `PUBLIC_BASE_URL` = `public_base_url` if set, else the custom domain, else the workers.dev address.
+- Public hostname: `custom_domain` on a zone in the account, workers.dev off. One zone rate-limiting rule on `/mcp`,
+  `/v1/*` and `/oauth/*`. The email relay (`apps/email-relay`) is off by default.
+- Outputs: MCP URL, REST base URL, Hyperdrive ID, and the admin token, owner password and encryption key (sensitive).

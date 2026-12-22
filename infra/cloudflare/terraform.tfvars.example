@@ -1,23 +1,27 @@
-# Copy to terraform.tfvars (git-ignored) and fill in. Export the API token instead of writing it here:
+# Copy to terraform.tfvars (git-ignored) and fill in the account ID, zone ID and hostname. The other active
+# settings are the ones that have been rehearsed on a live account with Supabase (README.md, "What has been tested").
+#
+# Keep secrets out of this file. Export them instead:
 #   export CLOUDFLARE_API_TOKEN=...
+#   export TF_VAR_database_url='postgres://moot_runtime:PASSWORD@db.<project ref>.supabase.co:5432/postgres'
 
 cloudflare_account_id = "0123456789abcdef0123456789abcdef"
 
-# Public hostname: workers.dev (needs your account's subdomain) and/or a custom domain on a zone in the account.
-workers_dev_enabled   = true
-workers_dev_subdomain = "acme" # https://moot.acme.workers.dev
-# custom_domain = "moot.example.com"
-# zone_id       = "fedcba9876543210fedcba9876543210"
+# Public hostname on a zone in the account. The workers.dev address stays off: requests to it would skip the zone's
+# firewall and rate limit.
+custom_domain       = "moot.example.com"
+zone_id             = "fedcba9876543210fedcba9876543210"
+workers_dev_enabled = false
 
-# PostgreSQL 16 reachable over the internet with TLS (Neon, Supabase, the Azure Flexible Server from
-# infra/terraform, ...). Either one URL ...
-database_url = "postgres://moot:CHANGE_ME@db.example.com:5432/moot"
-# ... or separate values (use these when the password has characters that need URL escaping):
-# database_host     = "db.example.com"
-# database_port     = 5432
-# database_name     = "moot"
-# database_user     = "moot"
-# database_password = "CHANGE_ME"
+# The Worker logs in as a role with row access only. Run the migration job before each apply (README.md,
+# "Database (Supabase)").
+migrate_on_start = false
+
+# Edge rate limit on /mcp, /v1 and /oauth, per client IP. The path-only expression works on every Cloudflare plan
+# and covers those paths on every hostname of the zone. To match only custom_domain and to exempt provider egress
+# ranges (paid plans), see "Rate limiting" in README.md.
+rate_limit_enabled    = true
+rate_limit_match_host = false
 
 # Moot settings
 notify_agent = "grok"
@@ -26,7 +30,7 @@ notify_agent = "grok"
 # retention_audit_days = 180
 # wake_secrets = { MOOT_WAKE_SECRET_GROK = "whsec_..." }
 
-# Secrets are generated when left out. Set encryption_key to the Azure deployment's key if both share a database.
+# Secrets are generated when left out. Set encryption_key when another deployment already uses this database.
 # encryption_key = "base64 of 32 bytes"
 
 # Optional GitHub sign-in on the OAuth authorize page (all three or none)
@@ -34,12 +38,7 @@ notify_agent = "grok"
 # github_client_secret = "..."
 # owner_github_login   = "casey"
 
-# Optional edge rate limit on custom_domain (keep provider egress ranges exempt; see README.md)
-# rate_limit_enabled      = true
-# rate_limit_exempt_cidrs = ["<Anthropic egress CIDR>", "<OpenAI egress CIDR>"]
-# rate_limit_match_host   = false # Free plan: path-only expression, no exempt ranges
-
-# Optional email relay (second apply, after creating the email ingest source)
+# Optional email relay, not rehearsed yet (second apply, after creating the email ingest source)
 # email_relay_enabled      = true
 # email_relay_address      = "moot@example.com"
 # email_ingest_source_id   = "ing_01J0000000000000000000000"

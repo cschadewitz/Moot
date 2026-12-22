@@ -1,7 +1,7 @@
 # Database contract
 
-PostgreSQL 16 (Azure Database for PostgreSQL Flexible Server in production, `postgres:16-alpine` locally).
-The design doc chose D1; Postgres replaces it on Azure (see decisions.md). The data model is the design doc's.
+PostgreSQL 16 or later (Supabase through Hyperdrive in the deployment, `postgres:16-alpine` locally).
+The design doc chose D1; Postgres replaces it (see decisions.md). The data model is the design doc's.
 
 ## Shared schema
 
@@ -38,6 +38,17 @@ Each component may add migrations for **its own private tables** only, in its ra
 Rules: forward-only, idempotent where cheap (`IF NOT EXISTS`), no edits to `0001` or to another range,
 no foreign keys into another component's private tables. FKs to `agents(id)`, `messages(id)` and
 `threads(id)` are fine. Changes to shared tables go through the lead.
+
+## Roles
+
+The deployed app never owns the schema. `apps/server/dist/migrate-job.js` connects as the migrator role, applies the
+migrations, then gives each runtime role `SELECT, INSERT, UPDATE, DELETE` on the tables and `USAGE, SELECT` on the
+sequences, now and by default for later ones. `schema_migrations` is read-only for runtime roles.
+
+| Role | Cloudflare + Supabase | Local compose |
+|---|---|---|
+| Migrator (owns the schema) | `moot_migrator`, created by hand (setup guide section 4) | `moot_migrator`, created by the job through `MOOT_DB_ADMIN_URL` |
+| Runtime (row access only) | `moot_runtime`, created by hand | `moot_api` and `moot_dispatcher`, created by the job |
 
 ## Conventions
 

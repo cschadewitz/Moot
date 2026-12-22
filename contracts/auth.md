@@ -143,13 +143,13 @@ its family.
 
 Rate limits and audit IP hashes use the client IP from `resolveClientIp`. With `MOOT_TRUST_PROXY=false` (default) it is
 the socket address. With `MOOT_TRUST_PROXY=true` it is the **N-th `X-Forwarded-For` entry from the right**, where N is
-`MOOT_PROXY_HOPS` (default 1: Container Apps ingress; 2 behind Front Door, as Terraform sets it). The left-most entries
-are client-controlled and never trusted.
+`MOOT_PROXY_HOPS` (default 1: one reverse proxy in front of the server). The left-most entries are client-controlled
+and never trusted. The Cloudflare Worker uses `CF-Connecting-IP` instead.
 
 ## Admin token and owner secret
 
-`MOOT_ADMIN_TOKEN` (admin API) and `MOOT_OWNER_SECRET` (authorize page) are separate secrets, both from Key Vault in Azure
-and from `.env` locally. Neither is ever stored in the database.
+`MOOT_ADMIN_TOKEN` (admin API) and `MOOT_OWNER_SECRET` (authorize page) are separate secrets: Worker secret bindings on
+Cloudflare, `.env` locally. Neither is ever stored in the database.
 
 ## Static header for Claude
 

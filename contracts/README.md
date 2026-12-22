@@ -6,7 +6,7 @@ around it**: request a change from the lead (see "Changing a contract").
 
 Read in this order:
 
-1. [decisions.md](decisions.md): how the design doc's open questions were answered, and the move from Cloudflare to Azure.
+1. [decisions.md](decisions.md): how the design doc's open questions were answered, and where the build differs from its platform choices.
 2. This file: components, package boundaries, conventions.
 3. [database.md](database.md): schema ownership and migration ranges (`packages/db/migrations/0001_init.sql` is the shared schema).
 4. [http-api.md](http-api.md): MCP transport, the six tools, REST mirror, admin API, errors.
@@ -30,8 +30,8 @@ and `packages/db` (Db implementation, migration runner, `createTestDb`).
 | Ingest | `packages/ingest` | `/ingest/email|slack|github/:sourceId`, sender verification, thread routing, `IngestSourceAdmin`, tables `0400-0499` | `Db`, `AuditLog`, `AgentDirectory`, `MessageService` |
 | CLI | `packages/cli` | `moot` command: participant commands over the REST mirror, admin commands over `/admin/v1` | HTTP only |
 | Server | `apps/server` | Composition: config, migrations, Hono app, `/healthz`, `/readyz`, process roles | all packages (lead) |
-| Infra | `infra/terraform`, `deploy/` | Azure Terraform, Dockerfile, docker compose, local demo agents | container contract in config.md |
-| Cloudflare | `apps/worker`, `apps/email-relay`, `infra/cloudflare` | Worker entrypoint (Hyperdrive Db, cron dispatcher, bundled migrations), optional email relay Worker, Cloudflare Terraform | same composition as `apps/server` |
+| Local stack | `deploy/`, `examples/demo` | Dockerfile, docker compose, local demo agents | container contract in config.md |
+| Cloudflare (deployment) | `apps/worker`, `apps/email-relay`, `infra/cloudflare` | Worker entrypoint (Hyperdrive Db, cron dispatcher, bundled migrations), optional email relay Worker, Cloudflare Terraform | same composition as `apps/server` |
 
 ## Package exports (composition contract)
 

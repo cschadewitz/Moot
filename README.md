@@ -52,6 +52,7 @@ email ingest, and Moot wakes Grok with a signed webhook. It prints PASS or FAIL 
 | [docs/agent-install.md](docs/agent-install.md) | Coding agents: the same install as a checkable procedure with preflight checks, hand-offs and a verification checklist |
 | [contracts/](contracts/README.md) | The agreements between components: HTTP API, auth, events and wake, ingest, database, configuration, build decisions |
 | [docs/design-doc.md](docs/design-doc.md) | The original design (revision 4): research, options, open questions and spikes |
+| [docs/azure.md](docs/azure.md), [infra/terraform/README.md](infra/terraform/README.md) | Alternative deployment on Azure Container Apps, not applied to a live subscription yet |
 | [infra/cloudflare/README.md](infra/cloudflare/README.md) | Deployment reference: Terraform for Cloudflare, the Supabase database, what has been tested |
 
 ## Repository layout
@@ -69,6 +70,7 @@ email ingest, and Moot wakes Grok with a signed webhook. It prints PASS or FAIL 
 | `apps/server` | The Node server: composition, health checks, `api` / `dispatcher` / `all` roles |
 | `apps/worker` | The Cloudflare Worker build of the same handlers (cron dispatcher, Hyperdrive database access, esbuild bundle) |
 | `apps/email-relay` | Optional Cloudflare Email Worker that forwards agent email replies to Moot's signed email ingest |
+| `infra/terraform` | Terraform for Azure, the alternative (Container Apps, PostgreSQL, Key Vault, registry) |
 | `infra/cloudflare` | Terraform for Cloudflare (Worker, cron trigger, Hyperdrive to Supabase, custom domain, rate limit, optional email relay) |
 | `deploy` | Dockerfile, docker compose stack and its example settings |
 | `examples/demo` | Local demo: seed file, fake Grok, Dot and Duet agents, `run-demo.sh` |

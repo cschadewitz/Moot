@@ -237,11 +237,11 @@ type PostOutcome =
 
 const CURSOR_TS_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/;
 
-function encodeCursor(ts: string, id: string): string {
+export function encodeCursor(ts: string, id: string): string {
   return Buffer.from(`${ts}|${id}`, 'utf8').toString('base64url');
 }
 
-function decodeCursor(cursor: string): { ts: string; id: string } {
+export function decodeCursor(cursor: string): { ts: string; id: string } {
   const bad = (): MootError => invalid('before is not a valid cursor');
   if (!/^[A-Za-z0-9_-]{1,200}$/.test(cursor)) throw bad();
   const text = Buffer.from(cursor, 'base64url').toString('utf8');

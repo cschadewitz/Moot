@@ -53,6 +53,11 @@ export interface MootConfig {
   wakeNoReadAlertSeconds: number;
   /** Source commit of this build (MOOT_BUILD_COMMIT, set by the image), reported at GET /. null when unknown. */
   buildCommit: string | null;
+  /**
+   * Name of the deployed revision (MOOT_REVISION, else CONTAINER_APP_REVISION, which Azure Container Apps sets),
+   * reported by /readyz so a deployment can tell exactly which revision answered. null when unknown.
+   */
+  revision: string | null;
 }
 
 function req(env: NodeJS.ProcessEnv, name: string): string {
@@ -86,6 +91,11 @@ function randomSecret(): string {
 function buildCommit(env: NodeJS.ProcessEnv): string | null {
   const v = opt(env, 'MOOT_BUILD_COMMIT');
   return v !== null && /^[0-9a-f]{7,40}$/i.test(v) ? v.toLowerCase() : null;
+}
+
+function revision(env: NodeJS.ProcessEnv): string | null {
+  const v = opt(env, 'MOOT_REVISION') ?? opt(env, 'CONTAINER_APP_REVISION');
+  return v !== null && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(v) ? v : null;
 }
 
 function frontDoorId(env: NodeJS.ProcessEnv): string | null {
@@ -126,7 +136,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): MootConfig {
     migrateOnStart: bool(env, 'MOOT_MIGRATE_ON_START', true),
     dispatcherIntervalMs: int(env, 'MOOT_DISPATCHER_INTERVAL_MS', 2000),
     wakeNoReadAlertSeconds: int(env, 'MOOT_WAKE_NO_READ_ALERT_SECONDS', 7200),
-    buildCommit: buildCommit(env)
+    buildCommit: buildCommit(env),
+    revision: revision(env)
   };
 }
 
@@ -154,6 +165,7 @@ export function testConfig(overrides: Partial<MootConfig> = {}): MootConfig {
     dispatcherIntervalMs: 200,
     wakeNoReadAlertSeconds: 7200,
     buildCommit: null,
+    revision: null,
     ...overrides
   };
 }

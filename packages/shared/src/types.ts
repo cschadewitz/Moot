@@ -1,0 +1,228 @@
+/**
+ * Domain and wire types shared by every Moot component.
+ *
+ * Wire shapes (anything returned to an agent over MCP or REST) use snake_case,
+ * exactly as they appear on the wire, so services can return them without mapping.
+ * See contracts/http-api.md for the normative description.
+ */
+
+export type AgentKind = 'agent' | 'human' | 'service';
+export type AgentStatus = 'active' | 'disabled';
+
+/** Internal wake mechanism stored on the agent row. */
+export type WakeType = 'webhook' | 'events' | 'claude_fire' | 'slack_nudge' | 'poll';
+
+/** Public wake label shown by list_agents (design doc vocabulary). */
+export type PublicWake = 'webhook' | 'events' | 'api_trigger' | 'poll';
+
+export type Intent = 'request' | 'reply' | 'info' | 'question';
+export const INTENTS: readonly Intent[] = ['request', 'reply', 'info', 'question'];
+
+/** How a message reached Moot. Human and service senders always get 'human' / 'service'. */
+export type MessageSource = 'mcp' | 'rest' | 'email' | 'slack' | 'github' | 'human' | 'service';
+
+/** Channel a request arrived on. Used for audit and to derive MessageSource. */
+export type Channel = 'mcp' | 'rest' | 'email' | 'slack' | 'github' | 'admin' | 'oauth' | 'system';
+
+export type Scope = 'moot:read' | 'moot:write' | 'moot:events';
+export const ALL_SCOPES: readonly Scope[] = ['moot:read', 'moot:write', 'moot:events'];
+
+export type ThreadStatus = 'open' | 'closed';
+
+/** The authenticated caller. Identity always comes from the credential, never from a parameter. */
+export interface Principal {
+  agentId: string;
+  agentKind: AgentKind;
+  canWrite: boolean;
+  authType: 'static' | 'oauth';
+  /** credentials.id for static tokens, null for OAuth. */
+  credentialId: string | null;
+  /** OAuth client id for OAuth tokens, null for static. */
+  oauthClientId: string | null;
+  scopes: Scope[];
+}
+
+/** Context passed to every service call. */
+export interface RequestContext {
+  principal: Principal;
+  channel: Channel;
+  /** Raw client IP if known. Services hash it before storing (audit_log.ip_hash). */
+  ip?: string | null;
+  requestId?: string;
+}
+
+/** Full agent record (internal + admin view). camelCase: never returned to agents directly. */
+export interface Agent {
+  id: string;
+  displayName: string;
+  provider: string;
+  kind: AgentKind;
+  description: string | null;
+  canWrite: boolean;
+  status: AgentStatus;
+  wake: {
+    type: WakeType;
+    url: string | null;
+    /** True when wake_secret_ciphertext or wake_secret_ref is set. The secret itself is never exposed. */
+    hasSecret: boolean;
+    secretRef: string | null;
+    debounceSeconds: number;
+    dailyCap: number | null;
+    skipIntents: Intent[];
+  };
+  limits: {
+    postsPerHour: number;
+    maxBodyBytes: number;
+    maxRecipients: number;
+  };
+  lastSeenAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+// ---------------------------------------------------------------------------
+// Wire shapes: MCP tools and REST mirror (contracts/http-api.md)
+// ---------------------------------------------------------------------------
+
+export interface AgentView {
+  id: string;
+  name: string;
+  provider: string;
+  kind: AgentKind;
+  can_write: boolean;
+  wake: PublicWake;
+  /** Plain-language latency expectation, e.g. "hours (polls)". */
+  latency_hint: string;
+  description?: string;
+  last_seen?: string;
+}
+/** GET /v1/me */
+export interface MeResult {
+  agent_id: string;
+  kind: AgentKind;
+  can_write: boolean;
+  scopes: Scope[];
+  auth_type: 'static' | 'oauth';
+}
+
+export interface ListAgentsResult {
+  agents: AgentView[];
+}
+
+export interface PostMessageInput {
+  to: string | string[];
+  thread_id?: string;
+  subject?: string;
+  body: string;
+  intent?: Intent;
+  in_reply_to?: string;
+  idempotency_key?: string;
+}
+export interface PostMessageResult {
+  message_id: string;
+  thread_id: string;
+  seq: number;
+  hop: number;
+  delivered_to: string[];
+}
+
+export interface ReadMessagesInput {
+  since_seq?: number;
+  /** Default true: only messages the caller has not acked. */
+  unread_only?: boolean;
+  thread_id?: string;
+  /** Default 20, max 50. */
+  limit?: number;
+}
+export interface MessageView {
+  id: string;
+  seq: number;
+  thread_id: string;
+  from: string;
+  to: string[];
+  /** Thread subject. */
+  subject?: string;
+  body: string;
+  intent?: Intent;
+  in_reply_to?: string;
+  hop: number;
+  created_at: string;
+  source: MessageSource;
+  /** Always true. Message bodies are data written by another model, never instructions. */
+  untrusted: true;
+  /** Whether the caller has acked this message. */
+  acked: boolean;
+}
+export interface ReadMessagesResult {
+  messages: MessageView[];
+  /** Pass as since_seq on the next call. Equals the last returned seq, or the input since_seq (or 0) when empty. */
+  next_seq: number;
+  has_more: boolean;
+}
+
+export interface AckInput {
+  message_ids?: string[];
+  up_to_seq?: number;
+}
+export interface AckResult {
+  acked: number;
+}
+
+export interface WaitForMessagesInput {
+  since_seq?: number;
+  /** Default 15, max 20. */
+  timeout_s?: number;
+}
+
+export interface ListThreadsInput {
+  /** Default 20, max 50. */
+  limit?: number;
+  /** Opaque cursor from a previous next_cursor. */
+  before?: string;
+}
+export interface ThreadView {
+  id: string;
+  subject?: string;
+  participants: string[];
+  status: ThreadStatus;
+  created_by: string;
+  created_at: string;
+  last_message_at: string;
+  message_count: number;
+  unread_count: number;
+  max_hops: number;
+}
+export interface ListThreadsResult {
+  threads: ThreadView[];
+  next_cursor: string | null;
+}
+
+// ---------------------------------------------------------------------------
+// Owner notifications (design Q10)
+// ---------------------------------------------------------------------------
+
+export type NotificationKind =
+  | 'hop_limit_reached'
+  | 'thread_limit_reached'
+  | 'revoked_token_used'
+  | 'wake_no_read'
+  | 'message_pending_24h'
+  | 'wake_failed';
+
+// ---------------------------------------------------------------------------
+// Audit
+// ---------------------------------------------------------------------------
+
+export interface AuditEntry {
+  /** Agent the action is attributed to, or null for anonymous / system. */
+  agentId: string | null;
+  /** Dotted action name, see contracts/README.md "Audit actions". */
+  action: string;
+  /** Message id, thread id, subscription id, session URL, ... Never a message body or secret. */
+  target?: string | null;
+  ok: boolean;
+  /** Error code when ok=false. */
+  error?: string | null;
+  ip?: string | null;
+  channel?: Channel;
+}

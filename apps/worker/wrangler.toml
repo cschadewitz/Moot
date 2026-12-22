@@ -1,0 +1,28 @@
+# Local development only: `npm run dev -w @moot/worker` (wrangler dev --local). Deploy with infra/cloudflare (Terraform).
+#
+# Runs the exact bundle Terraform uploads (dist/worker.js, built by `npm run build`), so no_bundle is set.
+# Secrets for local runs go in .dev.vars (see .dev.vars.example); scripts/run-local.sh writes one for you.
+name = "moot-dev"
+main = "dist/worker.js"
+compatibility_date = "2026-11-01"
+compatibility_flags = ["nodejs_compat"]
+no_bundle = true
+# dist/ also holds tsc output (dist/tsc); upload only the bundle.
+find_additional_modules = false
+workers_dev = false
+
+[[hyperdrive]]
+binding = "HYPERDRIVE"
+# Any id works locally; wrangler connects straight to localConnectionString.
+id = "00000000000000000000000000000000"
+localConnectionString = "postgres://moot:moot@127.0.0.1:5432/moot_cf_dev"
+
+[triggers]
+crons = ["* * * * *"]
+
+[vars]
+PUBLIC_BASE_URL = "http://127.0.0.1:8787"
+MOOT_LOG_LEVEL = "info"
+# Local only: the smoke test's wake receiver listens on http://127.0.0.1. Never set these in production.
+MOOT_ALLOW_PRIVATE_CALLBACKS = "true"
+MOOT_ALLOW_HTTP_CALLBACKS = "true"

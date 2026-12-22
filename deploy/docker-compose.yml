@@ -1,0 +1,240 @@
+# Moot, locally: PostgreSQL, a one-shot migrate job, the Moot api and dispatcher (one image, two roles,
+# each with its own database role), a one-shot seed job and three demo agents. See examples/demo/README.md.
+#
+#   docker compose -f deploy/docker-compose.yml up --build      # optional first: cp deploy/.env.example deploy/.env
+#   examples/demo/run-demo.sh                                    # in another terminal: the round trip
+#
+#   http://localhost:8080       Moot (MCP at /mcp, REST mirror at /v1, admin API at /admin/v1)
+#   http://localhost:9001/state what fake-grok saw        http://localhost:9002/state  what fake-dot saw
+#
+# Tools (profile "tools", run on demand):
+#   docker compose -f deploy/docker-compose.yml run --rm moot-cli --help               # moot CLI as casey
+#   docker compose -f deploy/docker-compose.yml run --rm -e MOOT_AS=duet moot-cli ...  # ... as another agent
+#   docker compose -f deploy/docker-compose.yml run --rm -T duet-poll                  # one Duet check-in
+#
+# Settings come from deploy/.env.example, overridden by deploy/.env when it exists.
+
+name: moot
+
+x-moot-build: &moot-build
+  context: ..
+  dockerfile: deploy/docker/Dockerfile
+
+x-env-files: &env-files
+  - path: ./.env.example
+    required: true
+  - path: ./.env
+    required: false
+
+x-moot-environment: &moot-environment
+  # Browsers, the CLI and OAuth metadata on the host use this origin. Containers use http://moot-api:8080.
+  PUBLIC_BASE_URL: http://localhost:${MOOT_HTTP_PORT:-8080}
+  PORT: "8080"
+  MOOT_NOTIFY_AGENT: casey
+  # !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+  # !!  DEV ONLY. NEVER SET THESE OUTSIDE THIS LOCAL DEMO.                                     !!
+  # !!  They turn off Moot's SSRF protection for wake webhooks and MCP Events callbacks, so    !!
+  # !!  Moot can call fake-grok and fake-dot over plain http on the private compose network.  !!
+  # !!  A deployment with them on lets any agent make Moot call internal addresses.           !!
+  # !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+  MOOT_ALLOW_PRIVATE_CALLBACKS: "true"
+  MOOT_ALLOW_HTTP_CALLBACKS: "true"
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    env_file: *env-files
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    # No published port (host 5432 is often taken). For psql:
+    #   docker compose -f deploy/docker-compose.yml exec postgres psql -U moot moot
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+  # One-shot, the same job a deployment runs: creates the database roles (as the admin), applies the
+  # migrations (as moot_migrator) and grants the app roles row access. The apps never migrate.
+  migrate:
+    build: *moot-build
+    image: moot:local
+    env_file: *env-files
+    entrypoint:
+      - /bin/sh
+      - -c
+      - >-
+        DATABASE_URL="$$MOOT_DB_MIGRATOR_URL"
+        MOOT_DB_RUNTIME_URL_API="$$MOOT_DB_API_URL"
+        MOOT_DB_RUNTIME_URL_DISPATCHER="$$MOOT_DB_DISPATCHER_URL"
+        exec node apps/server/dist/migrate-job.js
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  moot-api:
+    build: *moot-build
+    image: moot:local
+    env_file: *env-files
+    environment:
+      <<: *moot-environment
+      MOOT_ROLE: api
+      MOOT_MIGRATE_ON_START: "false"
+    # Runs as the moot_api role (row access only).
+    entrypoint: ["/bin/sh", "-c", "DATABASE_URL=\"$$MOOT_DB_API_URL\" exec node apps/server/dist/main.js"]
+    ports:
+      - "127.0.0.1:${MOOT_HTTP_PORT:-8080}:8080"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    # Healthy = /readyz answers 200: no migration is pending and the database is reachable.
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -T 4 -O /dev/null http://127.0.0.1:8080/readyz || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
+    restart: unless-stopped
+
+  moot-dispatcher:
+    build: *moot-build
+    image: moot:local
+    env_file: *env-files
+    environment:
+      <<: *moot-environment
+      MOOT_ROLE: dispatcher
+      MOOT_MIGRATE_ON_START: "false"
+    # Runs as the moot_dispatcher role (row access only).
+    entrypoint: ["/bin/sh", "-c", "DATABASE_URL=\"$$MOOT_DB_DISPATCHER_URL\" exec node apps/server/dist/main.js"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      moot-api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -T 4 -O /dev/null http://127.0.0.1:8080/readyz || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
+    restart: unless-stopped
+
+  # One-shot: `moot admin apply -f /seed/moot.seed.json`, then the issued tokens and demo secrets go
+  # to the demo-state volume (/state/demo.json) for the agents below. Safe to re-run.
+  seed:
+    build: *moot-build
+    image: moot:local
+    env_file: *env-files
+    environment:
+      MOOT_URL: http://moot-api:8080
+      MOOT_SEED_FILE: /seed/moot.seed.json
+      MOOT_DEMO_STATE: /state/demo.json
+    # Root only to write into the fresh (root-owned) named volume; the file it writes is
+    # chowned to uid 1000, the `node` user every other container here runs as.
+    user: "0:0"
+    entrypoint: ["node", "/seed/seed.mjs"]
+    volumes:
+      - ../examples/demo:/seed:ro
+      - demo-state:/state
+    depends_on:
+      moot-api:
+        condition: service_healthy
+    restart: "no"
+
+  # Grok Bot stand-in: signed webhook wake, then GET /v1/messages and POST /v1/acks.
+  # Starts without waiting for the seed job and polls /state/demo.json itself.
+  fake-grok:
+    image: node:22-alpine
+    user: node
+    working_dir: /agents
+    command: ["node", "fake-grok.mjs"]
+    environment:
+      PORT: "9001"
+      MOOT_URL: http://moot-api:8080
+      MOOT_DEMO_STATE: /state/demo.json
+    volumes:
+      - ../examples/demo/agents:/agents:ro
+      - demo-state:/state:ro
+    ports:
+      - "127.0.0.1:${FAKE_GROK_PORT:-9001}:9001"
+    depends_on:
+      moot-api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -T 2 -O /dev/null http://127.0.0.1:9001/healthz || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  # ChatGPT Dot stand-in: MCP events/subscribe with a callback Moot verifies, read_messages over MCP,
+  # replies through the signed email ingest (Dot cannot write over MCP on ChatGPT Pro).
+  fake-dot:
+    image: node:22-alpine
+    user: node
+    working_dir: /agents
+    command: ["node", "fake-dot.mjs"]
+    environment:
+      PORT: "9002"
+      MOOT_URL: http://moot-api:8080
+      MOOT_DEMO_STATE: /state/demo.json
+      # Reached by moot-api (verification) and moot-dispatcher (events) over the compose network.
+      DOT_CALLBACK_URL: http://fake-dot:9002/events
+    volumes:
+      - ../examples/demo/agents:/agents:ro
+      - demo-state:/state:ro
+    ports:
+      - "127.0.0.1:${FAKE_DOT_PORT:-9002}:9002"
+    depends_on:
+      moot-api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -T 2 -O /dev/null http://127.0.0.1:9002/healthz || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  # Claude Duet stand-in (poll seat): one MCP check-in with a static bearer, prints JSON. On demand:
+  #   docker compose -f deploy/docker-compose.yml run --rm -T duet-poll
+  duet-poll:
+    image: node:22-alpine
+    profiles: ["tools"]
+    user: node
+    working_dir: /agents
+    command: ["node", "duet-poll.mjs"]
+    environment:
+      MOOT_URL: http://moot-api:8080
+      MOOT_DEMO_STATE: /state/demo.json
+    volumes:
+      - ../examples/demo/agents:/agents:ro
+      - demo-state:/state:ro
+    depends_on:
+      moot-api:
+        condition: service_healthy
+
+  # The moot CLI as a demo agent (default casey, the owner). On demand:
+  #   docker compose -f deploy/docker-compose.yml run --rm moot-cli <command>
+  moot-cli:
+    build: *moot-build
+    image: moot:local
+    profiles: ["tools"]
+    env_file: *env-files
+    environment:
+      MOOT_URL: http://moot-api:8080
+      MOOT_DEMO_STATE: /state/demo.json
+      MOOT_AS: ${MOOT_AS:-casey}
+    entrypoint: ["/bin/sh", "/seed/moot-as.sh"]
+    command: ["--help"]
+    volumes:
+      - ../examples/demo:/seed:ro
+      - demo-state:/state:ro
+    depends_on:
+      moot-api:
+        condition: service_healthy
+
+volumes:
+  pgdata:
+  demo-state:

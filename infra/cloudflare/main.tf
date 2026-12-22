@@ -121,17 +121,27 @@ resource "cloudflare_hyperdrive_config" "moot" {
   mtls = {}
 
   lifecycle {
-    # Cloudflare never returns the origin password, so a refresh reads it back as unset and every later plan
-    # would show a change. The password is therefore set at creation only, and a new database URL replaces
-    # the config (terraform_data.database_url below) instead of updating it in place.
-    ignore_changes       = [origin.password]
-    replace_triggered_by = [terraform_data.database_url]
+    # Cloudflare never returns the origin password. A refresh reads it back as unset, so every later plan
+    # would show a change, and an in-place update would send a blank password, which Cloudflare rejects.
+    # The config is therefore never updated in place: any change to its inputs replaces it
+    # (terraform_data.hyperdrive_inputs below), and the Worker binding follows the new ID.
+    ignore_changes       = all
+    replace_triggered_by = [terraform_data.hyperdrive_inputs]
   }
 }
 
-# Changes whenever var.database_url changes. Holds only a digest of it.
-resource "terraform_data" "database_url" {
-  triggers_replace = sha256(var.database_url)
+# Changes whenever an input of the Hyperdrive config changes. Holds only a digest.
+resource "terraform_data" "hyperdrive_inputs" {
+  triggers_replace = sha256(jsonencode([
+    var.worker_name,
+    var.database_url,
+    var.hyperdrive_origin_connection_limit,
+  ]))
+}
+
+moved {
+  from = terraform_data.database_url
+  to   = terraform_data.hyperdrive_inputs
 }
 
 ###############################################################################

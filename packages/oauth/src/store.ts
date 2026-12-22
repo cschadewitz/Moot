@@ -1,4 +1,4 @@
-import type { Db, OAuthClientView, Queryable, Scope } from '@moot/shared';
+import type { Agent, Db, OAuthClientView, Queryable, Scope } from '@moot/shared';
 import { toIso } from './util.js';
 
 /** Data access for the oauth-private tables (migration 0200). Parameterized SQL only. */
@@ -22,6 +22,13 @@ export interface ClientRow {
   last_authorized_at: Date | null;
   last_used_at: Date | null;
   created_at: Date;
+}
+
+/** The agent fields token issuance checks (getIssuingAgent). */
+export interface IssuingAgent {
+  id: string;
+  status: Agent['status'];
+  canWrite: boolean;
 }
 
 export interface CodeRow {
@@ -245,6 +252,20 @@ export class OAuthStore {
   async lockClientBinding(tx: Queryable, clientId: string): Promise<string | null | undefined> {
     const r = await tx.query<{ agent_id: string | null }>(`SELECT agent_id FROM oauth_clients WHERE id = $1 FOR SHARE`, [clientId]);
     return r.rows[0] ? r.rows[0].agent_id : undefined;
+  }
+
+  /**
+   * What issuance needs to know about the agent (status and write permission), read on the issuing
+   * transaction's own connection. Reading it through the pool instead would need a second connection while
+   * the transaction holds one, and can wait forever when the pool is exhausted.
+   */
+  async getIssuingAgent(tx: Queryable, agentId: string): Promise<IssuingAgent | null> {
+    const r = await tx.query<{ id: string; status: Agent['status']; can_write: boolean }>(
+      `SELECT id, status, can_write FROM agents WHERE id = $1`,
+      [agentId]
+    );
+    const a = r.rows[0];
+    return a ? { id: a.id, status: a.status, canWrite: a.can_write } : null;
   }
 
   async lockFamily(tx: Queryable, familyId: string): Promise<FamilyRow | null> {

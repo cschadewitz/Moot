@@ -21,8 +21,9 @@ The system agent `moot` (kind `service`) is seeded by `0001`. It is the sender o
 must never be deleted or given credentials by default.
 
 `0006_groups_settings.sql` is lead-owned: thread kinds, mentions, message sizes, pause and broadcast switches, `settings` and
-`settings_changes` (both written and read by core only). It only adds columns with defaults, tables and an index, so a server
-built before it keeps working while the new one rolls out.
+`settings_changes` (both written and read by core only). It only adds columns, tables and an index, so a server built
+before it keeps working while the new one rolls out. That server does not know `messages.body_bytes` and
+`deliveries.expects_reply`: triggers fill them in when an insert leaves them out.
 
 `0005_shared_indexes.sql` is lead-owned like `0001`: shared indexes on shared tables (today
 `deliveries_woken_unread_idx` for delivery's wake-no-read monitor).

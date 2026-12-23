@@ -36,7 +36,7 @@ describe('migrations', () => {
 });
 
 describe('0006_groups_settings', () => {
-  it('fills in sizes and expected replies for messages posted before it', async () => {
+  it('fills in sizes and expected replies for messages posted before it, and by an old server after it', async () => {
     const old = await createTestDb('moot_dbpkg_0006', { until: '0006_groups_settings.sql' });
     try {
       const sql = old.db;
@@ -52,6 +52,11 @@ describe('0006_groups_settings', () => {
       await post('m4', 'moot', 'alert', null);
 
       expect(await migrate(sql)).toContain('0006_groups_settings.sql');
+      // `post` names only the columns the previous server knows.
+      await post('m5', 'ann', 'héllo', 'question');
+      await post('m6', 'ann', 'plain', null);
+      await post('m7', 'ann', 'fyi', 'info');
+      await post('m8', 'moot', 'alert', null);
       const r = await sql.query(
         `SELECT m.id, m.body_bytes, m.mentions, d.expects_reply, d.wake_requested, t.kind
            FROM messages m JOIN deliveries d ON d.message_id = m.id JOIN threads t ON t.id = m.thread_id ORDER BY m.seq`
@@ -61,7 +66,11 @@ describe('0006_groups_settings', () => {
         { id: 'm1', body_bytes: 6, expects_reply: true, ...same },
         { id: 'm2', body_bytes: null, expects_reply: true, ...same },
         { id: 'm3', body_bytes: 3, expects_reply: false, ...same },
-        { id: 'm4', body_bytes: 5, expects_reply: false, ...same }
+        { id: 'm4', body_bytes: 5, expects_reply: false, ...same },
+        { id: 'm5', body_bytes: 6, expects_reply: true, ...same },
+        { id: 'm6', body_bytes: 5, expects_reply: true, ...same },
+        { id: 'm7', body_bytes: 3, expects_reply: false, ...same },
+        { id: 'm8', body_bytes: 5, expects_reply: false, ...same }
       ]);
     } finally {
       await old.drop();

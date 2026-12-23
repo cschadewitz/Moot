@@ -5,9 +5,9 @@ terraform {
   required_providers {
     cloudflare = {
       source = "cloudflare/cloudflare"
-      # Written against the 5.14 schema. Patch releases only; the exact build is pinned in .terraform.lock.hcl,
+      # Patch releases only: a newer minor release needs a rehearsal; the exact build is pinned in .terraform.lock.hcl,
       # which CI verifies with a real `terraform init` and `validate` (.github/workflows/ci.yml).
-      version = "~> 5.14.0"
+      version = "~> 5.30.0"
     }
     random = {
       source  = "hashicorp/random"

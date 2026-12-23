@@ -36,8 +36,9 @@ async function post(threadId: string, from: string, at: string, over: { asks?: s
   const ts = at.includes('T') ? at : `2026-03-10T${at}Z`;
   const id = `msg_${++n}`;
   const r = await env.t.db.query<{ seq: number }>(
-    `INSERT INTO messages (id, thread_id, from_agent, body, intent, source, body_bytes, created_at) VALUES ($1, $2, $3, 'x', $4, 'mcp', $5, $6) RETURNING seq`,
-    [id, threadId, from, over.intent ?? null, over.bytes === undefined ? 10 : over.bytes, ts]
+    `INSERT INTO messages (id, thread_id, from_agent, body, intent, source, body_bytes, created_at) VALUES ($1, $2, $3, $7, $4, 'mcp', $5, $6) RETURNING seq`,
+    // No size: a message whose text was purged before sizes were recorded.
+    [id, threadId, from, over.intent ?? null, over.bytes === undefined ? 10 : over.bytes, ts, over.bytes === null ? null : 'x']
   );
   for (const [list, asks] of [[over.asks ?? [], true], [over.tells ?? [], false]] as const) {
     for (const to of list) {

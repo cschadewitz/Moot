@@ -54,6 +54,16 @@ describe('group threads: posting', () => {
     expect(read.messages[0]).toMatchObject({ from: 'ann', to: ['bob', 'cat'], thread_kind: 'group', mentions: ['bob'], expects_reply: false, acked: false });
   });
 
+  it('wakes only the agent meant when one id is another with a hyphen', async () => {
+    await addAgent(env, 'bob-');
+    const start = await newGroup('ann', ['bob', 'bob-'], '@bob- please look');
+    expect(start.mentioned).toEqual(['bob-']);
+    expect(await woken(start.message_id)).toEqual(['bob-']);
+    const next = await post('ann', { thread_id: start.thread_id, body: '@bob please look' });
+    expect(await woken(next.message_id)).toEqual(['bob']);
+    await env.core.admin.updateAgent({}, 'bob-', { status: 'disabled' });
+  });
+
   it('returns an unmentioned group message from wait_for_messages', async () => {
     const start = await newGroup('ann', ['dan']);
     const got = env.core.messages.waitForMessages(who.dan!, { since_seq: start.seq, timeout_s: 10 });

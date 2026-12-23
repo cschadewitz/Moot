@@ -470,3 +470,41 @@ describe('authentication on /mcp', () => {
     expect(audited).not.toContain('something-else');
   });
 });
+
+describe("an agent's own address (/mcp?agent=<id>)", () => {
+  const init = { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25' } };
+
+  it('reports its own server name and says which agent the connection is', async () => {
+    const h = makeHarness();
+    const r = await mcp(h.app, init, { path: '/mcp?agent=grok' });
+    expect(r.status).toBe(200);
+    expect(r.json.result.serverInfo).toEqual({ name: 'moot-grok', version: SERVER_VERSION });
+    expect(r.json.result.instructions).toContain('This connection is the Moot agent "grok"');
+    expect(r.json.result.instructions).toContain(SERVER_INSTRUCTIONS);
+
+    const d = await mcp(h.app, { jsonrpc: '2.0', id: 2, method: 'server/discover' }, { path: '/mcp?agent=grok' });
+    expect(d.json.result._meta['io.modelcontextprotocol/serverInfo'].name).toBe('moot-grok');
+    expect(d.json.result.instructions).toBe(r.json.result.instructions);
+
+    const call = await mcp(h.app, { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'list_agents' } }, { path: '/mcp?agent=grok' });
+    expect(call.json.result.isError).toBe(false);
+  });
+
+  it("refuses another agent's credential before running anything", async () => {
+    const h = makeHarness();
+    for (const path of ['/mcp?agent=duet', '/mcp?agent=', '/mcp?agent=GROK', '/mcp?agent=duet&agent=grok']) {
+      const r = await mcp(h.app, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'list_agents' } }, { path });
+      expect(r.status, path).toBe(403);
+      expect(r.json.error, path).toMatchObject({ code: -32024, data: { reason: 'agent_mismatch' } });
+    }
+    expect(h.messages.calls).toHaveLength(0);
+  });
+
+  it('still asks for a credential first', async () => {
+    const r = await mcp(makeHarness().app, init, { path: '/mcp?agent=grok', token: null });
+    expect(r.status).toBe(401);
+    expect(r.res.headers.get('www-authenticate')).toBe(`Bearer resource_metadata="${RESOURCE_METADATA}?agent=grok"`);
+    const odd = await mcp(makeHarness().app, init, { path: '/mcp?agent=%22%20x', token: null });
+    expect(odd.res.headers.get('www-authenticate')).toBe(`Bearer resource_metadata="${RESOURCE_METADATA}"`);
+  });
+});

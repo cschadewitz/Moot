@@ -37,6 +37,7 @@ Serves Dot (ChatGPT) and optionally Claude. Issuer = `PUBLIC_BASE_URL`. Resource
 
 - `GET /.well-known/oauth-protected-resource` and `GET /.well-known/oauth-protected-resource/mcp` (RFC 9728):
   `{ resource, authorization_servers: [issuer], scopes_supported: ALL_SCOPES, bearer_methods_supported: ["header"], resource_name: "Moot" }`.
+  `.../mcp?agent=<id>` answers with `resource` = `<PUBLIC_BASE_URL>/mcp?agent=<id>`, and a 401 from that address points to it.
 - `GET /.well-known/oauth-authorization-server` and `GET /.well-known/openid-configuration` (RFC 8414):
   `issuer`, `authorization_endpoint` (`/oauth/authorize`), `token_endpoint` (`/oauth/token`), `registration_endpoint`
   (`/oauth/register`), `revocation_endpoint` (`/oauth/revoke`), `scopes_supported` (`ALL_SCOPES` + `offline_access`),
@@ -65,7 +66,7 @@ Serves Dot (ChatGPT) and optionally Claude. Issuer = `PUBLIC_BASE_URL`. Resource
 
 Parameters: `response_type=code`, `client_id`, `redirect_uri` (exact match with a registered URI), `code_challenge`
 (required) with `code_challenge_method=S256`, `state` (recommended), `scope` (optional, see below), `resource`
-(optional; if present must equal the resource URL). Invalid `client_id`/`redirect_uri` → an HTML error page (never
+(optional; if present must equal the resource URL, with or without one `?agent=<id>` query). Invalid `client_id`/`redirect_uri` → an HTML error page (never
 redirect). Other errors → redirect with `error`, `error_description`, `state`, `iss`.
 
 `scope` (RFC 6749 section 3.3):
@@ -95,6 +96,9 @@ binding**:
   none; the owner must choose. On approval the client is bound to that agent permanently (`OAuthClientAdmin.bindClient`
   can change it later, which revokes tokens).
 - If bound, the agent is shown read-only.
+- If `resource` names an agent (`?agent=<id>`), only that agent can be approved: it is the only choice, a client already
+  bound to another agent gets a 409 page, and an agent that is missing, disabled or not bindable a 403 page. Approval checks
+  this again before it binds the client or writes a code (audit error `agent_mismatch`).
 - Form has a CSRF token (HMAC of session + client_id). Buttons: Approve / Deny. Deny → redirect `error=access_denied`.
 - On approve: store a code (hash) with client, agent, redirect_uri, scopes (∩ agent-allowed), code_challenge, resource,
   10 min expiry. Redirect `redirect_uri?code=...&state=...&iss=<issuer>`. Audit `oauth.authorize`.

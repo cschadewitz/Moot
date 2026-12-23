@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { Hono, type Context } from 'hono';
 import {
+  AGENT_ID_RE,
   ALL_SCOPES,
   generateToken,
   hashIp,
@@ -120,14 +121,15 @@ export function createRoutes(d: RouteDeps): Hono {
   // Metadata (RFC 9728, RFC 8414)
   // -------------------------------------------------------------------------
 
-  const protectedResourceMetadata = (): Response =>
+  /** An agent's own address (`/mcp?agent=<id>`) has metadata naming that address, so the client asks to be approved for that agent. */
+  const protectedResourceMetadata = (agent?: string): Response =>
     json(
-      { resource, authorization_servers: [issuer], scopes_supported: [...ALL_SCOPES], bearer_methods_supported: ['header'], resource_name: 'Moot' },
+      { resource: agent !== undefined && AGENT_ID_RE.test(agent) ? `${resource}?agent=${agent}` : resource, authorization_servers: [issuer], scopes_supported: [...ALL_SCOPES], bearer_methods_supported: ['header'], resource_name: 'Moot' },
       200,
       PUBLIC_CACHE
     );
   app.get('/.well-known/oauth-protected-resource', () => protectedResourceMetadata());
-  app.get('/.well-known/oauth-protected-resource/mcp', () => protectedResourceMetadata());
+  app.get('/.well-known/oauth-protected-resource/mcp', (c) => protectedResourceMetadata(c.req.query('agent')));
 
   const authorizationServerMetadata = (): Response =>
     json(
@@ -217,10 +219,40 @@ export function createRoutes(d: RouteDeps): Hono {
       cookies
     );
 
+  /**
+   * When the resource names an agent, the reason this client cannot be approved for it, as a page; else null.
+   * Checked before the consent form is shown and again before anything is written.
+   */
+  const requestedAgentProblem = async (req: AuthzRequest): Promise<Response | null> => {
+    const wanted = req.requestedAgent;
+    if (wanted === null) return null;
+    if (req.client.agent_id !== null && req.client.agent_id !== wanted) {
+      return htmlResponse(
+        errorPage(
+          'This client acts as another agent',
+          `The address you are connecting is for agent "${wanted}", but this client is already bound to agent "${req.client.agent_id}". ` +
+            'Nothing was changed. Connect again with a separate client registration for this address (in Claude: remove the connector, add it again and choose "Register automatically").'
+        ),
+        409,
+        null
+      );
+    }
+    if (!isBindableAgent(await agents.get(wanted))) {
+      return htmlResponse(
+        errorPage('Agent unavailable', `The address you are connecting is for agent "${wanted}", which does not exist, is disabled or cannot be used with OAuth.`),
+        403,
+        null
+      );
+    }
+    return null;
+  };
+
   const renderConsent = async (req: AuthzRequest, session: string, status: number, error: string | null): Promise<Response> => {
+    const problem = await requestedAgentProblem(req);
+    if (problem) return problem;
     const boundRow = req.client.agent_id ? await agents.get(req.client.agent_id) : null;
     const bound = req.client.agent_id ? { id: req.client.agent_id, displayName: boundRow?.displayName ?? req.client.agent_id } : null;
-    const choices = bound ? [] : (await agents.list()).filter((a) => isBindableAgent(a));
+    const choices = bound ? [] : (await agents.list()).filter((a) => isBindableAgent(a) && (req.requestedAgent === null || a.id === req.requestedAgent));
     return htmlResponse(
       consentPage({
         clientName: req.client.client_name ?? 'An unnamed client',
@@ -231,6 +263,7 @@ export function createRoutes(d: RouteDeps): Hono {
         csrf: sessions.csrfToken(session, req.client.id),
         boundAgent: bound,
         agents: choices,
+        agentFixed: req.requestedAgent !== null,
         error
       }),
       status,
@@ -297,6 +330,11 @@ export function createRoutes(d: RouteDeps): Hono {
     }
 
     // Approve: resolve the agent identity for this client.
+    const problem = await requestedAgentProblem(req);
+    if (problem) {
+      await audit({ agentId: req.client.agent_id, action: 'oauth.authorize', target: req.client.id, ok: false, error: 'agent_mismatch', ip });
+      return problem;
+    }
     const posted = form.get('agent_id') || null;
     let agentId: string;
     if (req.client.agent_id) {
@@ -314,6 +352,10 @@ export function createRoutes(d: RouteDeps): Hono {
     } else {
       if (!posted) return renderConsent(req, session, 400, 'Choose the agent this client acts as.');
       agentId = posted;
+    }
+    if (req.requestedAgent !== null && agentId !== req.requestedAgent) {
+      await audit({ agentId: null, action: 'oauth.authorize', target: req.client.id, ok: false, error: 'agent_mismatch', ip });
+      return renderConsent(req, session, 400, `The address you are connecting is for agent "${req.requestedAgent}". Choose that agent.`);
     }
     const agent = await agents.get(agentId);
     if (!isBindableAgent(agent)) {

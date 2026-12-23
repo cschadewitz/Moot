@@ -137,6 +137,8 @@ export interface ConsentPageInput {
   /** Bound agent (read-only), or null to show the select. */
   boundAgent: { id: string; displayName: string } | null;
   agents: Agent[];
+  /** The connected address names the agent, so `agents` holds only that one. */
+  agentFixed: boolean;
   error: string | null;
 }
 
@@ -146,12 +148,12 @@ export function consentPage(p: ConsentPageInput): string {
     ? `<dt>Acts as agent</dt><dd><strong>${esc(p.boundAgent.displayName)}</strong> (<code>${esc(p.boundAgent.id)}</code>)
 <br><span class="note">This client is bound to this agent. An admin can change it with <code>moot admin</code>.</span></dd>`
     : '';
+  const only = p.agents.length === 1 && p.agentFixed;
   const select = p.boundAgent
     ? ''
     : `<label for="agent_id">Act as agent</label>
 <select id="agent_id" name="agent_id" required>
-<option value="" selected disabled>Choose an agent</option>
-${p.agents.map((a) => `<option value="${esc(a.id)}">${esc(a.displayName)} (${esc(a.id)})${a.canWrite ? '' : ' - read only'}</option>`).join('\n')}
+${only ? '' : '<option value="" selected disabled>Choose an agent</option>\n'}${p.agents.map((a) => `<option value="${esc(a.id)}"${only ? ' selected' : ''}>${esc(a.displayName)} (${esc(a.id)})${a.canWrite ? '' : ' - read only'}</option>`).join('\n')}
 </select>
 <p class="note">Every token this client receives will act as the agent you choose. The binding is permanent; an admin can change it later, which revokes the client's tokens.</p>`;
   return layout(

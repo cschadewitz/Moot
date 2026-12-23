@@ -3,6 +3,7 @@
  * (contracts/http-api.md "Authentication", contracts/auth.md).
  */
 import {
+  AGENT_ID_RE,
   MootError,
   safeEqual,
   TOKEN_PREFIX,
@@ -33,9 +34,10 @@ const MAX_TOKEN_CHARS = 1024;
 
 export const UNAUTHORIZED_BODY = { error: { code: 'unauthorized', message: 'Missing or invalid credentials' } } as const;
 
-/** RFC 9728 protected resource metadata URL for the MCP endpoint. */
-export function resourceMetadataUrl(config: MootConfig): string {
-  return `${config.publicBaseUrl}/.well-known/oauth-protected-resource/mcp`;
+/** RFC 9728 protected resource metadata URL for the MCP endpoint, or for one agent's own address of it. */
+export function resourceMetadataUrl(config: MootConfig, agentId?: string): string {
+  const query = agentId !== undefined && AGENT_ID_RE.test(agentId) ? `?agent=${agentId}` : '';
+  return `${config.publicBaseUrl}/.well-known/oauth-protected-resource/mcp${query}`;
 }
 
 function stripBearer(value: string): string {
@@ -87,10 +89,10 @@ export function readOnlyAgentError(principal: Principal): MootError {
   );
 }
 
-export function unauthorizedResponse(config: MootConfig, channel: AuthChannel): Response {
+export function unauthorizedResponse(config: MootConfig, channel: AuthChannel, agentId?: string): Response {
   const challenge =
     channel === 'mcp'
-      ? `Bearer resource_metadata="${resourceMetadataUrl(config)}"`
+      ? `Bearer resource_metadata="${resourceMetadataUrl(config, agentId)}"`
       : channel === 'admin'
         ? 'Bearer realm="moot-admin"'
         : 'Bearer realm="moot"';
@@ -103,9 +105,9 @@ export function authRateLimitedResponse(seconds: number): Response {
   );
 }
 
-export function insufficientScopeChallenge(config: MootConfig, channel: AuthChannel, scope: Scope): string {
+export function insufficientScopeChallenge(config: MootConfig, channel: AuthChannel, scope: Scope, agentId?: string): string {
   return channel === 'mcp'
-    ? `Bearer error="insufficient_scope", scope="${scope}", resource_metadata="${resourceMetadataUrl(config)}"`
+    ? `Bearer error="insufficient_scope", scope="${scope}", resource_metadata="${resourceMetadataUrl(config, agentId)}"`
     : `Bearer realm="moot", error="insufficient_scope", scope="${scope}"`;
 }
 
@@ -139,18 +141,21 @@ export type AuthRejection = { ok: false; response: Response };
 export type AuthOutcome = { ok: true; principal: Principal } | AuthRejection;
 
 /** Records one failure: audit `auth.failed`, count toward the per-IP limiter, uniform 401 (or 429 once blocked). */
-async function fail(deps: AuthDeps, channel: AuthChannel, ip: string | null, target: string): Promise<AuthRejection> {
+async function fail(deps: AuthDeps, channel: AuthChannel, ip: string | null, target: string, agentId?: string): Promise<AuthRejection> {
   await safeAudit(deps, { agentId: null, action: 'auth.failed', target, ok: false, error: 'unauthorized', ip, channel });
   const blocked = deps.limiter.recordFailure(ip);
   if (blocked > 0) {
     deps.logger.warn('auth failure limit reached; blocking client address', { channel, blockSeconds: blocked });
     return { ok: false, response: authRateLimitedResponse(blocked) };
   }
-  return { ok: false, response: unauthorizedResponse(deps.config, channel) };
+  return { ok: false, response: unauthorizedResponse(deps.config, channel, agentId) };
 }
 
-/** Bearer authentication for /mcp and /v1/*: first verifier whose canHandle(token) is true decides. */
-export async function authenticate(deps: AuthDeps, headers: Headers, ip: string | null, channel: 'mcp' | 'rest'): Promise<AuthOutcome> {
+/**
+ * Bearer authentication for /mcp and /v1/*: first verifier whose canHandle(token) is true decides.
+ * `agentId` is the agent named in the address, used only to point the 401 at that address's metadata.
+ */
+export async function authenticate(deps: AuthDeps, headers: Headers, ip: string | null, channel: 'mcp' | 'rest', agentId?: string): Promise<AuthOutcome> {
   const retry = deps.limiter.retryAfter(ip);
   if (retry > 0) return { ok: false, response: authRateLimitedResponse(retry) };
   const token = extractToken(headers);
@@ -168,7 +173,7 @@ export async function authenticate(deps: AuthDeps, headers: Headers, ip: string 
     }
   }
   if (principal) return { ok: true, principal };
-  return fail(deps, channel, ip, tokenShape(token));
+  return fail(deps, channel, ip, tokenShape(token), agentId);
 }
 
 /**

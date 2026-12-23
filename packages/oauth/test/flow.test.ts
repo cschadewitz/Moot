@@ -232,7 +232,10 @@ describe('authorization code flow', () => {
       [{ code_challenge_method: 'plain' }, 'invalid_request'],
       [{ code_challenge: '' }, 'invalid_request'],
       [{ response_type: 'token' }, 'unsupported_response_type'],
-      [{ resource: 'https://elsewhere.example/mcp' }, 'invalid_target']
+      [{ resource: 'https://elsewhere.example/mcp' }, 'invalid_target'],
+      [{ resource: 'https://elsewhere.example/mcp?agent=grok' }, 'invalid_target'],
+      [{ resource: 'http://localhost:8080/mcp?agent=grok&x=1' }, 'invalid_target'],
+      [{ resource: 'http://localhost:8080/mcp?agent=NOT%20AN%20ID' }, 'invalid_target']
     ];
     for (const [extra, error] of cases) {
       const res = await getAuthorize(h, authzParams(client_id, challenge, extra));
@@ -243,6 +246,61 @@ describe('authorization code flow', () => {
       expect(loc.searchParams.get('state')).toBe('st-123');
       expect(loc.searchParams.get('iss')).toBe('http://localhost:8080');
     }
+  });
+
+  it('keeps the agent the resource names as a consent constraint', async () => {
+    const resource = 'http://localhost:8080/mcp?agent=duet';
+    const boundTo = async (id: string) =>
+      (await h.t.db.query<{ agent_id: string | null }>('SELECT agent_id FROM oauth_clients WHERE id = $1', [id])).rows[0]!.agent_id;
+    const codes = async (id: string) => (await h.t.db.query('SELECT 1 FROM oauth_codes WHERE client_id = $1', [id])).rowCount;
+    const { client_id } = await registerClient(h);
+    const { challenge } = pkce();
+    const params = authzParams(client_id, challenge, { resource });
+    const cookie = await login(h, params);
+    const html = await (await getAuthorize(h, params, cookie)).text();
+    expect(html).toContain('value="duet" selected');
+    expect(html).not.toContain('value="orrery"');
+    const csrf = csrfFrom(html);
+
+    // Another agent posted on an unbound client: refused, and the client stays unbound.
+    const wrong = await postAuthorize(h, { ...params, action: 'approve', csrf, agent_id: 'orrery' }, cookie);
+    expect(wrong.status).toBe(400);
+    expect(await boundTo(client_id)).toBeNull();
+    expect(await codes(client_id)).toBe(0);
+    expect(h.audit.at(-1)).toMatchObject({ action: 'oauth.authorize', target: client_id, ok: false, error: 'agent_mismatch' });
+
+    const right = await postAuthorize(h, { ...params, action: 'approve', csrf, agent_id: 'duet' }, cookie);
+    expect(right.status).toBe(302);
+    expect(await boundTo(client_id)).toBe('duet');
+    expect(await codes(client_id)).toBe(1);
+
+    // The client is now duet's. An address for orrery is refused on the page and on approval; nothing changes.
+    const other = { ...params, resource: 'http://localhost:8080/mcp?agent=orrery' };
+    const page = await getAuthorize(h, other, cookie);
+    expect(page.status).toBe(409);
+    expect(await page.text()).toContain('already bound to agent');
+    for (const agent of [{}, { agent_id: 'duet' }, { agent_id: 'orrery' }] as Array<Record<string, string>>) {
+      expect((await postAuthorize(h, { ...other, action: 'approve', csrf, ...agent }, cookie)).status).toBe(409);
+    }
+    expect(await boundTo(client_id)).toBe('duet');
+    expect(await codes(client_id)).toBe(1);
+  });
+
+  it('refuses a resource for an agent that cannot be used', async () => {
+    const { client_id } = await registerClient(h);
+    const { challenge } = pkce();
+    const cookie = await login(h, authzParams(client_id, challenge));
+    for (const agent of ['ghost', 'casey', 'nobody']) {
+      const r = await getAuthorize(h, authzParams(client_id, challenge, { resource: `http://localhost:8080/mcp?agent=${agent}` }), cookie);
+      expect(r.status, agent).toBe(403);
+    }
+  });
+
+  it("accepts an agent's own MCP address as the resource", async () => {
+    const { client_id } = await registerClient(h);
+    const { challenge } = pkce();
+    const res = await getAuthorize(h, authzParams(client_id, challenge, { resource: 'http://localhost:8080/mcp?agent=grok' }));
+    expect(res.status).toBe(200);
   });
 
   it('deny redirects with access_denied', async () => {

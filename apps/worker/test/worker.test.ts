@@ -78,6 +78,11 @@ describe('mayPostMessage', () => {
     expect(await mayPostMessage(mcp({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }))).toBe(false);
   });
 
+  it("detects posts on an agent's own MCP address", async () => {
+    const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'post_message' } });
+    expect(await mayPostMessage(new Request('https://m.example/mcp?agent=duet', { method: 'POST', body }))).toBe(true);
+  });
+
   it('leaves the request body readable', async () => {
     const req = mcp({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'post_message' } });
     await mayPostMessage(req);

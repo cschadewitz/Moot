@@ -8,6 +8,7 @@ import {
 } from '@moot/shared';
 import { SYSTEM_AGENT_ID, type AgentRow } from './agents.js';
 import { insertMessage } from './store.js';
+import { threadClosed } from './threads.js';
 import { asInput, invalid, optString } from './util.js';
 
 /** Group and broadcast threads (contracts/groups.md): who a message reaches, and group membership. */
@@ -132,8 +133,8 @@ export function parseMemberChange(raw: unknown): MemberChange {
  */
 export async function changeMembers(tx: Queryable, c: MemberChange, by: { id: string; human: boolean } | null): Promise<UpdateThreadMembersResult> {
   // The same lock a post takes, so a message goes to the members before the change or after it, never a mix.
-  const th = await tx.query<{ kind: ThreadKind; status: string; created_by: string }>(
-    'SELECT kind, status, created_by FROM threads WHERE id = $1 FOR UPDATE',
+  const th = await tx.query<{ kind: ThreadKind; status: string; closed_reason: string | null; created_by: string }>(
+    'SELECT kind, status, closed_reason, created_by FROM threads WHERE id = $1 FOR UPDATE',
     [c.threadId]
   );
   const thread = th.rows[0];
@@ -149,7 +150,7 @@ export async function changeMembers(tx: Queryable, c: MemberChange, by: { id: st
   if (by && !members.includes(by.id)) throw new MootError('not_participant', 'You are not a participant in this thread');
   if (thread.kind !== 'group') throw invalid('Only group threads have members to change');
   if (by && !by.human) {
-    if (thread.status === 'closed') throw new MootError('thread_closed', 'This thread is closed. A human must post in it to reopen it.');
+    if (thread.status === 'closed') throw threadClosed(thread.closed_reason);
     if (thread.created_by !== by.id && c.remove.some((id) => id !== by.id)) {
       throw new MootError('forbidden', 'Only the creator of the group or a human may remove other members');
     }

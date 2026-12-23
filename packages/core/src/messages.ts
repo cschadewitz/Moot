@@ -41,7 +41,7 @@ import { admitWrite, isPaused, requireMayWrite } from './pause.js';
 import { activeAgents, changeMembers, checkGroupSize, parseMemberChange, resolveAudience, unknownAgents, type Audience } from './groups.js';
 import { scanForSecrets } from './secret-scan.js';
 import { insertMessage, insertThread } from './store.js';
-import { THREAD_VIEW_COLUMNS, toThreadView, VISIBLE_MESSAGE, type ThreadViewRow } from './threads.js';
+import { humanPostReopens, THREAD_VIEW_COLUMNS, threadClosed, toThreadView, VISIBLE_MESSAGE, type ThreadViewRow } from './threads.js';
 import { WaitHub } from './wait-hub.js';
 import {
   asInput,
@@ -585,8 +585,8 @@ export function createMessageService(deps: MessageServiceDeps): CoreMessages {
       let audience: Audience;
       let hop = 0;
       if (threadId !== undefined) {
-        const th = await tx.query<{ id: string; status: string; max_hops: number; created_by: string; limits_reset_seq: number }>(
-          'SELECT id, status, max_hops, created_by, limits_reset_seq FROM threads WHERE id = $1 FOR UPDATE',
+        const th = await tx.query<{ id: string; status: string; closed_reason: string | null; max_hops: number; created_by: string; limits_reset_seq: number }>(
+          'SELECT id, status, closed_reason, max_hops, created_by, limits_reset_seq FROM threads WHERE id = $1 FOR UPDATE',
           [threadId]
         );
         const thread = th.rows[0];
@@ -607,12 +607,12 @@ export function createMessageService(deps: MessageServiceDeps): CoreMessages {
         // 8. hop
         if (isHuman) {
           hop = 0;
-          if (thread.status === 'closed') {
+          if (thread.status === 'closed' && humanPostReopens(thread.closed_reason)) {
             await tx.query(`UPDATE threads SET status = 'open', closed_reason = NULL WHERE id = $1`, [threadId]);
           }
         } else {
           if (thread.status === 'closed') {
-            throw new MootError('thread_closed', 'This thread is closed. A human must post in it to reopen it.');
+            throw threadClosed(thread.closed_reason);
           }
           const resetSeq = Number(thread.limits_reset_seq);
           let base: number;
@@ -711,7 +711,8 @@ export function createMessageService(deps: MessageServiceDeps): CoreMessages {
       await notifier.notifyOwner(
         'thread_limit_reached',
         `Thread ${outcome.threadId} reached ${outcome.count} messages in 24 hours (limit ${settings.thread_messages_per_24h}) and was closed. ` +
-          `The rejected post came from ${sender.id}. A human post in the thread reopens it.`
+          `The rejected post came from ${sender.id}. It stays closed to agents until you reopen it, on its admin page or with ` +
+          `"moot admin thread reopen ${outcome.threadId}". A post of yours does not reopen it.`
       );
       throw new MootError(
         'thread_limit_reached',

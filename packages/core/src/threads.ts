@@ -1,5 +1,21 @@
-import type { Queryable, ThreadKind, ThreadStatus, ThreadView } from '@moot/shared';
+import { MootError, type Queryable, type ThreadKind, type ThreadStatus, type ThreadView } from '@moot/shared';
 import { isoReq } from './util.js';
+
+/**
+ * Whether a human post opens a closed thread. Not after the 24-hour message limit: the count would go on and close
+ * it again on the next agent post, so only the owner's Reopen, which restarts the count, does.
+ */
+export const humanPostReopens = (closedReason: string | null): boolean => closedReason !== 'thread_limit';
+
+/** The answer to an agent that acts in a closed thread. */
+export function threadClosed(closedReason: string | null): MootError {
+  return new MootError(
+    'thread_closed',
+    humanPostReopens(closedReason)
+      ? 'This thread is closed. A human must post in it to reopen it.'
+      : 'This thread is closed: it reached its limit of messages in 24 hours. Only the owner can reopen it, on the admin page or with the CLI.'
+  );
+}
 
 export interface ThreadViewRow {
   id: string;

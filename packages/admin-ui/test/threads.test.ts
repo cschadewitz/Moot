@@ -134,6 +134,13 @@ describe('thread page', () => {
     expect(await setup({ detail: { thread: closed, closed_reason: '<own words>' } }).page('/admin/threads/thr_1')).toContain('Closed: &lt;own words&gt;');
   });
 
+  it('says that a post does not lift the 24-hour message limit', async () => {
+    const text = await setup({ detail: { thread: thread({ status: 'closed' }), closed_reason: 'thread_limit' } }).page('/admin/threads/thr_1');
+    expect(text).toContain('agents reached the limit of messages in 24 hours');
+    expect(text).toContain('cannot answer here until you <a href="#status">reopen the thread</a>');
+    expect(text).not.toContain('Sending reopens it');
+  });
+
   it('explains who a reply reaches and wakes', async () => {
     const say = async (t: Partial<ThreadView>, settings?: Partial<MootSettings>): Promise<string> =>
       plain(await setup({ detail: { thread: thread(t) }, ...(settings && { settings }) }).page('/admin/threads/thr_1'));

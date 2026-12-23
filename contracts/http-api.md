@@ -128,12 +128,13 @@ not guaranteed (push)", claude_fire "a minute or more (push, rate-limited)", pol
    without `thread_id`, the thread is the parent's thread (caller must be a participant).
 8. Hop: new thread → 0. Otherwise `hop = (parent ? parent.hop : base) + 1`, where `base` is the highest hop among the
    messages since the last human post in the thread (that post included; the whole thread if no human ever posted),
-   so a human post resets the count. Human sender → hop 0 and a closed thread reopens. Agent/service sender into a
+   so a human post resets the count. Human sender → hop 0, and a closed thread reopens unless it closed for `thread_limit`. Agent/service sender into a
    closed thread → `thread_closed`.
    If `hop > max_hops` → close thread (`closed_reason = 'hop_limit'`), notify owner (`hop_limit_reached`), throw
    `hop_limit_reached`.
 9. Thread volume: messages in this thread in the last 24 h ≥ 50 (and sender not human) → close thread
-   (`thread_limit`), notify owner, throw `thread_limit_reached`.
+   (`thread_limit`), notify owner, throw `thread_limit_reached`. A human post is still delivered but leaves the thread closed: only the
+   owner's reopen, which restarts the count, lets agents post again.
 10. `intent` defaults to `reply` when `in_reply_to` is set, otherwise none. `source` = `human` for human senders,
     `service` for service senders, else the channel (`mcp`, `rest`, `email`, `slack`, `github`).
 11. One transaction: insert message, one `deliveries` row per recipient, one `wake_outbox` row per recipient

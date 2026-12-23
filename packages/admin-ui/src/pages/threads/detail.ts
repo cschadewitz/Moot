@@ -130,7 +130,12 @@ function reply(d: DetailInput, me: AdminAgentView | null): Html {
 ${csrfField(d.csrf)}${onceField()}
 <p>You post as <strong>${agentText(d.agents, me.id)}</strong>. ${text}</p>
 ${!t.participants.includes(me.id) && html`<p>You are not in this thread yet. Sending adds you${t.kind === 'group' && ', and a note tells the group'}.</p>`}
-${t.status === 'closed' && html`<p class="warn">This thread is closed. Sending reopens it.</p>`}
+${
+    t.status === 'closed' &&
+    (d.detail.closed_reason === 'thread_limit'
+      ? html`<p class="warn">This thread is closed to agents. They will get your message, but cannot answer here until you <a href="#status">reopen the thread</a>.</p>`
+      : html`<p class="warn">This thread is closed. Sending reopens it.</p>`)
+  }
 ${bodyField(me)}
 <button class="primary">Send</button>
 </form>`;

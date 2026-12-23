@@ -320,11 +320,21 @@ describe('post_message: threads and hops', () => {
     ]);
     expect(th.rows[0]).toEqual({ status: 'closed', closed_reason: 'thread_limit' });
     expect((await ownerAlerts('thread_limit_reached')).length).toBe(before + 1);
-    // Humans are exempt and reopen the thread.
+    // Humans are exempt, but their post does not reopen the thread: the next agent post would close it again.
     await env.core.messages.postMessage(owner, { to: 'grok', body: 'still here', thread_id: start.thread_id });
-    const reopened = await env.t.db.query<{ status: string }>('SELECT status FROM threads WHERE id = $1', [start.thread_id]);
-    expect(reopened.rows[0]!.status).toBe('open');
-    // Messages older than 24 h no longer count.
+    const after = await env.t.db.query('SELECT status, closed_reason FROM threads WHERE id = $1', [start.thread_id]);
+    expect(after.rows[0]).toEqual({ status: 'closed', closed_reason: 'thread_limit' });
+    const refused = await expectMootError(env.core.messages.postMessage(grok, { to: 'owner', body: 'again', thread_id: start.thread_id }), 'thread_closed');
+    expect(refused.message).toContain('Only the owner can reopen it');
+    expect((await ownerAlerts('thread_limit_reached')).length).toBe(before + 1);
+    // Reopening restarts the count.
+    await env.core.admin.setThreadStatus({}, start.thread_id, 'open');
+    await env.core.messages.postMessage(grok, { to: 'owner', body: 'thanks', thread_id: start.thread_id });
+  });
+
+  it('counts only the last 24 h toward the limit', async () => {
+    const start = await env.core.messages.postMessage(owner, { to: 'grok', body: 'm0' });
+    for (let i = 1; i < 50; i++) await env.core.messages.postMessage(owner, { to: 'grok', body: `m${i}`, thread_id: start.thread_id });
     await env.t.db.query(`UPDATE messages SET created_at = now() - interval '25 hours' WHERE thread_id = $1`, [start.thread_id]);
     const ok = await env.core.messages.postMessage(grok, { to: 'owner', body: 'back to normal', thread_id: start.thread_id });
     expect(ok.hop).toBe(1);

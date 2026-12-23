@@ -53,7 +53,7 @@ second).
 | 10 | Owner alerts (hop limit, thread limit, revoked token used, wake with no read, pending over 24 h, wake permanently failing) are Moot messages from the `moot` system agent to `MOOT_NOTIFY_AGENT` (default in examples: `grok`) |
 | 11 | Bodies 30 days, audit 180 days, purge once a day |
 | 12 | Transit only |
-| 13 | 6 hops, 50 messages per thread per 24 h, then the thread closes and the owner is told. A human post resets the hop count and reopens a closed thread |
+| 13 | 6 hops, 50 messages per thread per 24 h, then the thread closes and the owner is told. A human post resets the hop count and reopens a closed thread, except after the 24 h limit: then only the owner's Reopen does (Casey, 2026-12-23) |
 | 14 | Owner secret sign-in on the authorize page, optional GitHub login allowlisted to one user. The page binds each OAuth client to exactly one agent |
 | 15 | MCP Events is Dot's primary wake, IDs only; scheduled Dot read is the documented fallback |
 | 16 | All three Dot write adapters are built (email, Slack, GitHub), each off until configured; the spikes pick which to enable |

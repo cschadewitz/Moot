@@ -90,6 +90,22 @@ describe('admin pages and agents together', () => {
     expect((await say('duet', { thread_id, body: 'thanks' })).json).toMatchObject({ delivered_to: ['casey', 'dot', 'grok'] });
   });
 
+  it('keeps a thread that reached the message limit closed to agents until the owner reopens it', async () => {
+    const { thread_id } = (await say('dot', { to: 'duet', body: '0' })).json;
+    await t.db.query(
+      `INSERT INTO messages (id, thread_id, from_agent, body, source, created_at) SELECT 'msg_fill_' || i, $1, 'dot', 'x', 'mcp', now() - interval '2 hours' FROM generate_series(1, 50) AS i`,
+      [thread_id]
+    );
+    expect((await say('duet', { thread_id, to: 'dot', body: 'one more' })).json.error?.code).toBe('thread_limit_reached');
+    expect(await page(`/admin/threads/${thread_id}`)).toContain('cannot answer here until you reopen the thread');
+    const replied = await submit(`/admin/threads/${thread_id}/reply`, [['once', 'l1'], ['body', 'Take a break']]);
+    expect(replied.text).toContain('agents reached the limit of messages in 24 hours');
+    expect((await inbox('duet', `&thread_id=${thread_id}`)).at(-1)).toMatchObject({ from: 'casey', body: 'Take a break' });
+    expect((await say('duet', { thread_id, to: 'dot', body: 'ok' })).json.error?.code).toBe('thread_closed');
+    await submit(`/admin/threads/${thread_id}/reopen`, []);
+    expect((await say('duet', { thread_id, to: 'dot', body: 'ok' })).status).toBe(201);
+  });
+
   it('broadcasts, keeps the replies private, and turns an agent’s broadcasts off', async () => {
     const sent = await submit('/admin/threads/new', [['kind', 'broadcast'], ['once', 'b1'], ['body', 'Hello all']]);
     const thread_id = sent.to.split('/').pop()!;

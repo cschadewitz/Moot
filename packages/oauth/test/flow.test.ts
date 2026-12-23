@@ -232,7 +232,9 @@ describe('authorization code flow', () => {
       [{ code_challenge_method: 'plain' }, 'invalid_request'],
       [{ code_challenge: '' }, 'invalid_request'],
       [{ response_type: 'token' }, 'unsupported_response_type'],
-      [{ resource: 'https://elsewhere.example/mcp' }, 'invalid_target']
+      [{ resource: 'https://elsewhere.example/mcp' }, 'invalid_target'],
+      [{ resource: 'https://elsewhere.example/mcp?agent=grok' }, 'invalid_target'],
+      [{ resource: 'http://localhost:8080/mcp?agent=grok&x=1' }, 'invalid_target']
     ];
     for (const [extra, error] of cases) {
       const res = await getAuthorize(h, authzParams(client_id, challenge, extra));
@@ -243,6 +245,13 @@ describe('authorization code flow', () => {
       expect(loc.searchParams.get('state')).toBe('st-123');
       expect(loc.searchParams.get('iss')).toBe('http://localhost:8080');
     }
+  });
+
+  it("accepts an agent's own MCP address as the resource", async () => {
+    const { client_id } = await registerClient(h);
+    const { challenge } = pkce();
+    const res = await getAuthorize(h, authzParams(client_id, challenge, { resource: 'http://localhost:8080/mcp?agent=grok' }));
+    expect(res.status).toBe(200);
   });
 
   it('deny redirects with access_denied', async () => {

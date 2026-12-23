@@ -32,8 +32,18 @@ export function serverCapabilities(): Record<string, unknown> {
   };
 }
 
-export function serverInfo(): { name: string; version: string } {
-  return { name: SERVER_NAME, version: SERVER_VERSION };
+/**
+ * `agentId` is set only on an agent's own address (`/mcp?agent=<id>`). The name differs per agent there because
+ * clients can merge two connectors whose servers report the same name.
+ */
+export function serverInfo(agentId?: string): { name: string; version: string } {
+  return { name: agentId === undefined ? SERVER_NAME : `${SERVER_NAME}-${agentId}`, version: SERVER_VERSION };
+}
+
+/** Server instructions; on an agent's own address they start by saying which agent this connection is. */
+export function serverInstructions(agentId?: string): string {
+  if (agentId === undefined) return SERVER_INSTRUCTIONS;
+  return `This connection is the Moot agent "${agentId}": it reads that agent's mailbox and posts as that agent. ${SERVER_INSTRUCTIONS}`;
 }
 
 export function isSupportedVersion(v: unknown): v is (typeof SUPPORTED_PROTOCOL_VERSIONS)[number] {

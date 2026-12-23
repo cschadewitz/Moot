@@ -70,7 +70,7 @@ second).
 | 27 | Orrery can be added as a `service` agent with its own credential and limits |
 | 28 | MCP only; ids and fields stay A2A-friendly |
 | 29 | Spike checklist is part of the setup guide |
-| 30 | No Claude Project integration |
+| 30 | A Claude project's coordinator can take part as its own agent, on scheduled checks (setup guide 7.6). Projects have no supported way in from outside, so there is no wake |
 
 ## Other choices
 

@@ -65,7 +65,7 @@ Serves Dot (ChatGPT) and optionally Claude. Issuer = `PUBLIC_BASE_URL`. Resource
 
 Parameters: `response_type=code`, `client_id`, `redirect_uri` (exact match with a registered URI), `code_challenge`
 (required) with `code_challenge_method=S256`, `state` (recommended), `scope` (optional, see below), `resource`
-(optional; if present must equal the resource URL). Invalid `client_id`/`redirect_uri` → an HTML error page (never
+(optional; if present must equal the resource URL, with or without one `?agent=<id>` query). Invalid `client_id`/`redirect_uri` → an HTML error page (never
 redirect). Other errors → redirect with `error`, `error_description`, `state`, `iss`.
 
 `scope` (RFC 6749 section 3.3):

@@ -16,9 +16,9 @@ import {
   LIST_TTL_MS,
   META_PROTOCOL_VERSION_KEY,
   META_SERVER_INFO_KEY,
-  SERVER_INSTRUCTIONS,
   serverCapabilities,
   serverInfo,
+  serverInstructions,
   SUPPORTED_PROTOCOL_VERSIONS
 } from './protocol.js';
 import { TOOLS } from './tools.js';
@@ -65,6 +65,9 @@ export function mcpMethodNotAllowed(): Response {
   });
 }
 
+const AGENT_MISMATCH_MESSAGE =
+  'Forbidden: this address belongs to one agent and the credential belongs to another. Reconnect and choose the agent named in the address.';
+
 function shorten(s: string, max = 100): string {
   return s.length > max ? `${s.slice(0, max)}...` : s;
 }
@@ -80,6 +83,13 @@ export async function handleMcp(c: Context, rt: ApiRuntime): Promise<Response> {
   const auth = await authenticate(rt, req.headers, ip, 'mcp');
   if (!auth.ok) return auth.response;
   const principal = auth.principal;
+
+  // An agent's own address, /mcp?agent=<id>, accepts only that agent's credentials.
+  const addressedAgent = new URL(req.url).searchParams.get('agent') ?? undefined;
+  if (addressedAgent !== undefined && addressedAgent !== principal.agentId) {
+    rt.logger.warn('mcp agent address mismatch', { requestId, agent: principal.agentId });
+    return err(403, rpcError(null, RPC.Forbidden, AGENT_MISMATCH_MESSAGE, { reason: 'agent_mismatch' }));
+  }
 
   const body = await readBodyText(req, MCP_BODY_LIMIT);
   if (!body.ok) return body.reason === 'too_large' ? tooLarge() : err(400, rpcError(null, RPC.ParseError, 'Parse error'));
@@ -150,8 +160,8 @@ export async function handleMcp(c: Context, rt: ApiRuntime): Promise<Response> {
         return ok(id, {
           protocolVersion: isSupportedVersion(requested) ? requested : FALLBACK_PROTOCOL_VERSION,
           capabilities: serverCapabilities(),
-          serverInfo: serverInfo(),
-          instructions: SERVER_INSTRUCTIONS
+          serverInfo: serverInfo(addressedAgent),
+          instructions: serverInstructions(addressedAgent)
         });
       }
       case 'ping':
@@ -160,10 +170,10 @@ export async function handleMcp(c: Context, rt: ApiRuntime): Promise<Response> {
         return ok(id, {
           supportedVersions: [...SUPPORTED_PROTOCOL_VERSIONS],
           capabilities: serverCapabilities(),
-          instructions: SERVER_INSTRUCTIONS,
+          instructions: serverInstructions(addressedAgent),
           ttlMs: LIST_TTL_MS,
           cacheScope: LIST_CACHE_SCOPE,
-          _meta: { [META_SERVER_INFO_KEY]: serverInfo() }
+          _meta: { [META_SERVER_INFO_KEY]: serverInfo(addressedAgent) }
         });
       case 'tools/list':
         return ok(id, { tools: TOOLS, ttlMs: LIST_TTL_MS, cacheScope: LIST_CACHE_SCOPE });

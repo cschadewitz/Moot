@@ -502,7 +502,7 @@ async function reply(res: Response): Promise<JsonReply> {
 export async function mcp(
   app: Hono,
   body: unknown,
-  opts: { token?: string | null; headers?: Record<string, string>; env?: unknown; signal?: AbortSignal } = {}
+  opts: { token?: string | null; headers?: Record<string, string>; env?: unknown; signal?: AbortSignal; path?: string } = {}
 ): Promise<JsonReply> {
   const token = opts.token === undefined ? TOKENS.grok : opts.token;
   const headers: Record<string, string> = {
@@ -513,7 +513,7 @@ export async function mcp(
   };
   const init: RequestInit = { method: 'POST', headers, body: typeof body === 'string' ? body : JSON.stringify(body) };
   if (opts.signal) init.signal = opts.signal;
-  return reply(await app.request('/mcp', init, opts.env as never));
+  return reply(await app.request(opts.path ?? '/mcp', init, opts.env as never));
 }
 
 /** Any HTTP call with an optional bearer token and JSON body. */

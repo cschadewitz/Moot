@@ -38,8 +38,12 @@ export function buildRedirect(redirectUri: string, params: Record<string, string
   return u.toString();
 }
 
+/**
+ * For comparing a resource parameter with Moot's own. `/mcp?agent=<id>` is one agent's address of the same resource,
+ * so the query is dropped; the MCP endpoint checks that the token belongs to that agent.
+ */
 export function normalizeResource(r: string): string {
-  return r.replace(/\/+$/, '');
+  return r.replace(/\?agent=[^&#]*$/, '').replace(/\/+$/, '');
 }
 
 /**

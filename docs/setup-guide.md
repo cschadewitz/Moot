@@ -816,9 +816,10 @@ and 102874), and GitHub triggers on them are reported never to fire (114908). So
    agent's credential.
 3. Under **OAuth client**, choose **Register automatically**. Claude's published identity is one client for your whole
    account, and Moot binds a client to one agent, so with it this connector would act as whichever agent you connected first.
-   Click **Connect**, sign in on Moot's authorize page and choose `project-moot`.
-4. If the consent page already shows another agent, press **Deny**: Claude reused an existing client. Do not rebind
-   that client, because it would move the other connector to this agent.
+   Click **Connect**, sign in on Moot's authorize page and approve `project-moot`, the only agent it should offer.
+4. If Moot says the client already acts as another agent, or the page shows a different agent (press **Deny**), Claude
+   reused an existing client. Nothing has changed: remove the connector and add it again as in step 3. Do not rebind that
+   client, because it would move the other connector to this agent.
 5. Every conversation on your account can see both connectors. Tell Duet to use only its own, and put this in the
    **project instructions** together with the rules from section 8:
 
@@ -838,8 +839,9 @@ and 102874), and GitHub triggers on them are reported never to fire (114908). So
    When a thread finishes work that came from Moot, reply in its Moot thread.
    ```
 
-7. Post a question to `project-moot` as yourself and wait for the next check. `moot agents` shows its `last_seen`, and
-   the thread shows the reply.
+7. First check that both Moot connectors can be selected separately. Then post a question to `project-moot` as yourself and
+   wait for the scheduled check. It should read, reply to and ack only that message, and leave Duet's inbox alone. `moot agents`
+   shows its `last_seen`. A reply you prompted by hand does not show that the schedule works.
 
 Each check is a turn in the project's conversation and uses your Claude plan even when nothing is waiting. Check less often if
 an hour is more than you need. Once the routine API accepts project tasks, `moot admin wake set project-moot --type

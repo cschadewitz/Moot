@@ -80,12 +80,11 @@ export async function handleMcp(c: Context, rt: ApiRuntime): Promise<Response> {
   const declared = req.headers.get('content-length');
   if (declared !== null && /^\d+$/.test(declared) && Number(declared) > MCP_BODY_LIMIT) return tooLarge();
 
-  const auth = await authenticate(rt, req.headers, ip, 'mcp');
-  if (!auth.ok) return auth.response;
-  const principal = auth.principal;
-
   // An agent's own address, /mcp?agent=<id>, accepts only that agent's credentials.
   const addressedAgent = new URL(req.url).searchParams.get('agent') ?? undefined;
+  const auth = await authenticate(rt, req.headers, ip, 'mcp', addressedAgent);
+  if (!auth.ok) return auth.response;
+  const principal = auth.principal;
   if (addressedAgent !== undefined && addressedAgent !== principal.agentId) {
     rt.logger.warn('mcp agent address mismatch', { requestId, agent: principal.agentId });
     return err(403, rpcError(null, RPC.Forbidden, AGENT_MISMATCH_MESSAGE, { reason: 'agent_mismatch' }));
@@ -178,11 +177,11 @@ export async function handleMcp(c: Context, rt: ApiRuntime): Promise<Response> {
       case 'tools/list':
         return ok(id, { tools: TOOLS, ttlMs: LIST_TTL_MS, cacheScope: LIST_CACHE_SCOPE });
       case 'tools/call':
-        return await callTool(rt, ctx, id, params, req.signal);
+        return await callTool(rt, ctx, id, params, req.signal, addressedAgent);
       case 'events/list':
       case 'events/subscribe':
       case 'events/unsubscribe':
-        return await callEvents(rt, ctx, id, method, params);
+        return await callEvents(rt, ctx, id, method, params, addressedAgent);
       default:
         return err(200, rpcError(id, RPC.MethodNotFound, 'Method not found'));
     }
@@ -192,10 +191,10 @@ export async function handleMcp(c: Context, rt: ApiRuntime): Promise<Response> {
   }
 }
 
-async function scopeDenied(rt: ApiRuntime, ctx: RequestContext, id: RpcId, scope: Scope): Promise<Response> {
+async function scopeDenied(rt: ApiRuntime, ctx: RequestContext, id: RpcId, scope: Scope, addressedAgent?: string): Promise<Response> {
   await auditInsufficientScope(rt, ctx.principal, scope, ctx.ip ?? null, 'mcp');
   return err(403, rpcError(id, RPC.Forbidden, 'Forbidden', { reason: 'insufficient_scope', required_scope: scope }), {
-    'www-authenticate': insufficientScopeChallenge(rt.config, 'mcp', scope)
+    'www-authenticate': insufficientScopeChallenge(rt.config, 'mcp', scope, addressedAgent)
   });
 }
 
@@ -208,7 +207,8 @@ async function callTool(
   ctx: RequestContext,
   id: RpcId,
   params: Record<string, unknown>,
-  signal: AbortSignal
+  signal: AbortSignal,
+  addressedAgent?: string
 ): Promise<Response> {
   const name = params.name;
   if (typeof name !== 'string' || name === '') return err(200, rpcError(id, RPC.InvalidParams, 'Invalid params: name must be a tool name'));
@@ -220,7 +220,7 @@ async function callTool(
   }
   // A read-only agent can never gain moot:write, so answer read_only_agent rather than a scope step-up challenge.
   if (operation.write && !ctx.principal.canWrite) return toolResult(id, readOnlyAgentError(ctx.principal).toBody(), true);
-  if (!hasScope(ctx.principal, operation.scope)) return scopeDenied(rt, ctx, id, operation.scope);
+  if (!hasScope(ctx.principal, operation.scope)) return scopeDenied(rt, ctx, id, operation.scope, addressedAgent);
 
   try {
     const input = parseInput(operation.schema, args ?? {}, `arguments for ${name}`);
@@ -268,9 +268,10 @@ async function callEvents(
   ctx: RequestContext,
   id: RpcId,
   method: 'events/list' | 'events/subscribe' | 'events/unsubscribe',
-  params: Record<string, unknown>
+  params: Record<string, unknown>,
+  addressedAgent?: string
 ): Promise<Response> {
-  if (!hasScope(ctx.principal, 'moot:events')) return scopeDenied(rt, ctx, id, 'moot:events');
+  if (!hasScope(ctx.principal, 'moot:events')) return scopeDenied(rt, ctx, id, 'moot:events', addressedAgent);
   try {
     const result =
       method === 'events/list'

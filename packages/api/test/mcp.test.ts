@@ -503,6 +503,8 @@ describe("an agent's own address (/mcp?agent=<id>)", () => {
   it('still asks for a credential first', async () => {
     const r = await mcp(makeHarness().app, init, { path: '/mcp?agent=grok', token: null });
     expect(r.status).toBe(401);
-    expect(r.res.headers.get('www-authenticate')).toContain(RESOURCE_METADATA);
+    expect(r.res.headers.get('www-authenticate')).toBe(`Bearer resource_metadata="${RESOURCE_METADATA}?agent=grok"`);
+    const odd = await mcp(makeHarness().app, init, { path: '/mcp?agent=%22%20x', token: null });
+    expect(odd.res.headers.get('www-authenticate')).toBe(`Bearer resource_metadata="${RESOURCE_METADATA}"`);
   });
 });

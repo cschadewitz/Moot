@@ -41,7 +41,7 @@ No CORS headers anywhere. TLS is terminated by the platform.
 Hand-written JSON-RPC 2.0 over Streamable HTTP. Stateless: no `Mcp-Session-Id` is issued; one sent by a client is ignored.
 
 `/mcp?agent=<id>` is that agent's own address, for a client account that connects to Moot as more than one agent. It is
-the same endpoint with three differences: a credential of any other agent → HTTP **403**, `-32024` Forbidden with
+the same endpoint with four differences: a 401 points to metadata for that address, so consent is limited to that agent (auth.md); a credential of any other agent → HTTP **403**, `-32024` Forbidden with
 `data: {reason:"agent_mismatch"}`, checked right after authentication; `serverInfo.name` is `moot-<id>`; and
 `instructions` start by naming the agent. It grants nothing: identity still comes only from the credential.
 

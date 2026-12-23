@@ -1,4 +1,4 @@
-import { ALL_SCOPES, type Agent, type Scope } from '@moot/shared';
+import { AGENT_ID_RE, ALL_SCOPES, type Agent, type Scope } from '@moot/shared';
 import type { ClientResolver } from './clients.js';
 import type { ClientRow } from './store.js';
 import { agentAllowedScopes, intersectScopes, LIMITS, parseScopeParam, parseScopes } from './util.js';
@@ -20,6 +20,8 @@ export interface AuthzRequest {
    */
   requestedScopes: Scope[] | null;
   resource: string | null;
+  /** The agent the resource names (`/mcp?agent=<id>`): the only one this request may be approved for. Null: any. */
+  requestedAgent: string | null;
   /** Canonical parameters to carry through forms and redirects. */
   params: Array<[string, string]>;
 }
@@ -38,12 +40,16 @@ export function buildRedirect(redirectUri: string, params: Record<string, string
   return u.toString();
 }
 
-/**
- * For comparing a resource parameter with Moot's own. `/mcp?agent=<id>` is one agent's address of the same resource,
- * so the query is dropped; the MCP endpoint checks that the token belongs to that agent.
- */
+const AGENT_QUERY_RE = /\?agent=([^&#]*)$/;
+
+/** For comparing a resource parameter with Moot's own: `/mcp?agent=<id>` is one agent's address of the same resource. */
 export function normalizeResource(r: string): string {
-  return r.replace(/\?agent=[^&#]*$/, '').replace(/\/+$/, '');
+  return r.replace(AGENT_QUERY_RE, '').replace(/\/+$/, '');
+}
+
+/** The agent named by an agent's own address (`/mcp?agent=<id>`), or null for the generic resource. */
+export function resourceAgent(r: string | null): string | null {
+  return r === null ? null : (AGENT_QUERY_RE.exec(r)?.[1] ?? null);
 }
 
 /**
@@ -105,6 +111,8 @@ export async function validateAuthorizeRequest(
   if (resource !== null && normalizeResource(resource) !== normalizeResource(deps.resource)) {
     return fail('invalid_target', `resource must be ${deps.resource}`);
   }
+  const requestedAgent = resourceAgent(resource);
+  if (requestedAgent !== null && !AGENT_ID_RE.test(requestedAgent)) return fail('invalid_target', 'resource names an invalid agent id');
 
   // Scope: unknown names are an error, not ignored, and a client may not ask for more than it registered.
   const scopeReq = parseScopeParam(params.get('scope'));
@@ -132,6 +140,7 @@ export async function validateAuthorizeRequest(
       state,
       requestedScopes,
       resource: resource === null ? null : deps.resource,
+      requestedAgent,
       params: out
     }
   };

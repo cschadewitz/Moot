@@ -320,13 +320,14 @@ export function formatStats(s: MessageStats): string {
 
 export function formatHealth(agents: AgentHealth[]): string {
   return table(
-    ['ID', 'LEVEL', 'WAKE', 'UNREAD', 'WAITING', 'LAST_SEEN', 'LAST_WAKE', 'REASONS'],
+    ['ID', 'LEVEL', 'WAKE', 'UNREAD', 'WAITING', 'UNACKED', 'LAST_SEEN', 'LAST_WAKE', 'REASONS'],
     agents.map((a) => [
       a.agent_id,
       a.level,
       a.wake_type,
       String(a.unread),
       String(a.waiting),
+      String(a.unacked),
       a.last_seen_at ?? '-',
       a.last_wake_at ?? '-',
       a.reasons.join(' ') || '-'

@@ -381,7 +381,7 @@ describe('admin stats and health', () => {
         agents: [
           {
             agent_id: 'grok', display_name: 'Grok', kind: 'agent', status: 'active', paused: false, wake_type: 'webhook', last_seen_at: null,
-            unread: 3, waiting: 1, oldest_waiting_at: null, last_wake_at: null, wakes_pending: 0, wakes_retrying: 1, wakes_dead: 0,
+            unread: 3, unacked: 0, waiting: 1, oldest_waiting_at: null, last_wake_at: null, wakes_pending: 0, wakes_retrying: 1, wakes_dead: 0,
             last_wake_error: 'HTTP 500', level: 'warning', reasons: ['A wake is being retried.', 'Never seen.']
           }
         ]
@@ -389,7 +389,7 @@ describe('admin stats and health', () => {
     });
     const r = await run(['admin', 'health'], { env });
     expect(r.code).toBe(0);
-    expect(r.stdout).toMatch(/grok\s+warning\s+webhook\s+3\s+1\s+-\s+-\s+A wake is being retried. Never seen./);
+    expect(r.stdout).toMatch(/grok\s+warning\s+webhook\s+3\s+1\s+0\s+-\s+-\s+A wake is being retried. Never seen./);
   });
 });
 

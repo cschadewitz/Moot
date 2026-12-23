@@ -96,10 +96,31 @@ describe('sign-in method', () => {
     expect(reconfigured(h, { github: GITHUB }).session(cookie)).toBeNull();
     expect(reconfigured(h, { ownerSecret: null }).session(cookie)).toBeNull();
 
-    const sessions = new SessionManager(h.config.sessionSecret, h.config.publicBaseUrl);
+    const sessions = new SessionManager({ ...h.config, github: GITHUB });
     const byGithub = pair([sessions.createAdmin('github', h.clock.now)], 'moot_admin');
     expect(reconfigured(h, { github: GITHUB }).session(byGithub)).toMatchObject({ method: 'github' });
     expect(h.oauth.owner.session(byGithub)).toBeNull();
+  });
+
+  it('ends a session when the owner behind the same method changes', async () => {
+    const byPassword = await signIn(h);
+    expect(reconfigured(h, {}).session(byPassword)).not.toBeNull();
+    expect(reconfigured(h, { ownerSecret: 'a-new-password' }).session(byPassword)).toBeNull();
+
+    const byGithub = pair([new SessionManager({ ...h.config, github: GITHUB }).createAdmin('github', h.clock.now)], 'moot_admin');
+    expect(reconfigured(h, { github: { ...GITHUB, allowedLogin: 'casey-s' }, ownerSecret: 'a-new-password' }).session(byGithub)).not.toBeNull();
+    for (const change of [{ allowedLogin: 'someone-else' }, { clientId: 'other-app' }, { clientSecret: 'new-secret' }]) {
+      expect(reconfigured(h, { github: { ...GITHUB, ...change } }).session(byGithub), JSON.stringify(change)).toBeNull();
+    }
+  });
+
+  it('ends authorize-page sessions on any owner change', () => {
+    const config = { ...h.config, github: GITHUB };
+    const { value } = new SessionManager(config).create(h.clock.now);
+    expect(new SessionManager(config).verify(value, h.clock.now)).toBe(value);
+    for (const change of [{ ownerSecret: 'a-new-password' }, { ownerSecret: null }, { github: null }, { github: { ...GITHUB, allowedLogin: 'someone-else' } }]) {
+      expect(new SessionManager({ ...config, ...change }).verify(value, h.clock.now), JSON.stringify(change)).toBeNull();
+    }
   });
 });
 
@@ -174,7 +195,7 @@ describe('admin session', () => {
     expect(owner.checkCsrf(null, csrf)).toBe(false);
     for (const t of [null, undefined, '', 'x', `${csrf}x`]) expect(owner.checkCsrf(a, t)).toBe(false);
     // The authorize page's tokens use another label.
-    const sessions = new SessionManager(h.config.sessionSecret, h.config.publicBaseUrl);
+    const sessions = new SessionManager({ ...h.config, github: GITHUB });
     expect(owner.checkCsrf(a, sessions.csrfToken(a.slice('moot_admin='.length), ''))).toBe(false);
   });
 });
@@ -296,7 +317,7 @@ describe('admin GitHub sign-in', () => {
       [state, 'moot_gh='],
       [state, undefined],
       // Another signed value is not a state.
-      [pair([new SessionManager(h.config.sessionSecret, h.config.publicBaseUrl).createAdmin('github', h.clock.now)], 'moot_admin').slice(11), nonce]
+      [pair([new SessionManager({ ...h.config, github: GITHUB }).createAdmin('github', h.clock.now)], 'moot_admin').slice(11), nonce]
     ] as const) {
       const res = await callback(s, c);
       expect(res.status).toBe(400);
@@ -312,7 +333,7 @@ describe('admin GitHub sign-in', () => {
     const outside = start('//evil.example/admin');
     expect((await callback(outside.state, outside.nonce)).headers.get('location')).toBe('/admin');
 
-    const sessions = new SessionManager(h.config.sessionSecret, h.config.publicBaseUrl);
+    const sessions = new SessionManager({ ...h.config, github: GITHUB });
     const signed = sessions.githubState({ surface: 'admin', returnTo: 'https://evil.example/' }, h.clock.now);
     expect((await callback(signed.state, pair([signed.setCookie], 'moot_gh'))).headers.get('location')).toBe('/admin');
   });

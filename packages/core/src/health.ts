@@ -15,6 +15,7 @@ interface HealthRow {
   wake_type: WakeType;
   last_seen_at: Date | null;
   unread: number;
+  unacked: number;
   waiting: number;
   oldest_waiting_at: Date | null;
   /** Deliveries still unread too long after their wake, and the oldest of those wakes. */
@@ -103,13 +104,14 @@ export function createHealth(db: Db, settings: SettingsService, clock: () => Dat
       // updated_at is when a failed row last failed, or when a dead row was given up.
       const res = await db.query<HealthRow>(
         `SELECT a.id, a.display_name, a.kind, a.status, a.paused_at, a.wake_type, a.last_seen_at,
-                COALESCE(d.unread, 0) AS unread, COALESCE(d.waiting, 0) AS waiting, d.oldest_waiting_at,
+                COALESCE(d.unread, 0) AS unread, COALESCE(d.unacked, 0) AS unacked, COALESCE(d.waiting, 0) AS waiting, d.oldest_waiting_at,
                 COALESCE(d.ignored, 0) AS ignored, d.oldest_ignored_at,
                 w.last_wake_at, COALESCE(w.pending, 0) AS pending, COALESCE(w.retrying, 0) AS retrying, COALESCE(w.dead, 0) AS dead,
                 w.last_failed_at, w.failed_error, w.last_dead_at, w.dead_error
            FROM agents a
            LEFT JOIN (
-             SELECT agent_id, count(*)::int AS unread,
+             SELECT agent_id, count(*) FILTER (WHERE delivered_at IS NULL)::int AS unread,
+                    count(*) FILTER (WHERE delivered_at IS NOT NULL)::int AS unacked,
                     count(*) FILTER (WHERE expects_reply AND delivered_at IS NULL)::int AS waiting,
                     min(created_at) FILTER (WHERE expects_reply AND delivered_at IS NULL) AS oldest_waiting_at,
                     count(*) FILTER (WHERE delivered_at IS NULL AND woken_at < $2)::int AS ignored,
@@ -146,6 +148,7 @@ export function createHealth(db: Db, settings: SettingsService, clock: () => Dat
           wake_type: r.wake_type,
           last_seen_at: iso(r.last_seen_at),
           unread: r.unread,
+          unacked: r.unacked,
           waiting: r.waiting,
           oldest_waiting_at: iso(r.oldest_waiting_at),
           last_wake_at: iso(r.last_wake_at),

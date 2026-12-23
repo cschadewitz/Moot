@@ -14,7 +14,7 @@ import {
   type SettingView
 } from '@moot/shared';
 import { actorOf, recordChanges } from './changes.js';
-import { asInput, invalid, isoReq, optClampedInt, optInt, optString } from './util.js';
+import { asInput, invalid, isoReq, lockSettings, optClampedInt, optInt, optString } from './util.js';
 
 interface SettingRow {
   key: string;
@@ -86,7 +86,8 @@ export function createSettings(db: Db, config: MootConfig, audit: AuditLog): Set
 
       const changed = await db.transaction(async (tx) => {
         // One update at a time, so the cross-field check and the logged old values hold. Readers are not blocked.
-        await tx.query('LOCK TABLE settings IN SHARE ROW EXCLUSIVE MODE');
+        // Posts in progress finish first; later ones see the new values, so "pause all" and max_hops hold from here on.
+        await lockSettings(tx);
         const before = await get(tx);
         const after: MootSettings = { ...before, ...Object.fromEntries(keys.map((key) => [key, input[key] ?? defaults[key]])) };
         if (after.read_default_limit > after.read_max_limit) {

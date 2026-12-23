@@ -35,6 +35,7 @@ Every agent except `moot`. The level is the worst that applies; each cause adds 
 | `warning` | a wake is failing and being retried; or an agent woken by push has not read within `wake_no_read_alert_seconds` of a wake; or an agent of kind `agent` was never seen |
 | `ok` | none of these |
 
-`waiting` counts deliveries with `expects_reply`, never read and never acked. `last_wake_at` is the latest
+`unread` counts deliveries neither read nor acked, `unacked` those read but not acked. `waiting` is the part of `unread` with
+`expects_reply`. `last_wake_at` is the latest
 `wake_outbox.sent_at`. `last_wake_error` is the error of the newest row that is failed, or dead within 7 days, and `null` after a
 later success. Humans never get worse than `warning`.

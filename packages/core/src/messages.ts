@@ -37,7 +37,7 @@ import {
   type WakeType
 } from '@moot/shared';
 import { loadAgentRow, SYSTEM_AGENT_ID, type AgentRow } from './agents.js';
-import { isPaused, requireNotPaused } from './pause.js';
+import { admitWrite, isPaused, requireMayWrite } from './pause.js';
 import { activeAgents, changeMembers, checkGroupSize, parseMemberChange, resolveAudience, unknownAgents, type Audience } from './groups.js';
 import { scanForSecrets } from './secret-scan.js';
 import { insertMessage, insertThread } from './store.js';
@@ -471,11 +471,11 @@ export function createMessageService(deps: MessageServiceDeps): CoreMessages {
   ): Promise<PostMessageResult> {
     requireWrite(ctx);
     const sender = await loadAgentRow(db, ctx.principal.agentId);
-    if (!sender || sender.status !== 'active') throw new MootError('forbidden', 'This agent is disabled');
+    let settings = await deps.settings.get();
     // Before any check on the message, so a paused agent gets this answer whatever it sends (retries included).
-    await requireNotPaused(sender, deps.settings);
+    // Checked again in the transaction.
+    requireMayWrite(sender, settings.paused);
 
-    const settings = await deps.settings.get();
     // The sender of an email or an issue does not know the limit: cut its subject instead of losing the message.
     const p = parsePost(raw, settings.max_subject_chars, ctx.channel === 'email' || ctx.channel === 'slack' || ctx.channel === 'github');
     if (p.threadId) setTarget(p.threadId);
@@ -535,6 +535,10 @@ export function createMessageService(deps: MessageServiceDeps): CoreMessages {
     const outcome = await db.transaction<PostOutcome>(async (tx) => {
       // Serializes this sender's posts: idempotency and the hourly count are race-free.
       await lockSender(tx, sender.id);
+      // What was read above may have changed while waiting.
+      const admitted = await admitWrite(tx, sender.id, deps.settings);
+      const { agent } = admitted;
+      settings = admitted.settings;
 
       // 5. idempotency
       const earlier = await replay(tx, sender.id, p);
@@ -542,7 +546,7 @@ export function createMessageService(deps: MessageServiceDeps): CoreMessages {
 
       // 6. hourly rate limit (agents only; human and service kinds are exempt)
       if (sender.kind === 'agent') {
-        const limit = sender.posts_per_hour;
+        const limit = agent.posts_per_hour;
         const c = await tx.query<{ n: number }>(
           `SELECT count(*)::int AS n FROM messages WHERE from_agent = $1 AND created_at > now() - interval '1 hour'`,
           [sender.id]
@@ -577,7 +581,7 @@ export function createMessageService(deps: MessageServiceDeps): CoreMessages {
         setTarget(threadId);
       }
 
-      const addressing = { kind, sender, body: p.body, to: p.to, named };
+      const addressing = { kind, sender: agent, body: p.body, to: p.to, named };
       let audience: Audience;
       let hop = 0;
       if (threadId !== undefined) {
@@ -863,10 +867,10 @@ export function createMessageService(deps: MessageServiceDeps): CoreMessages {
         requireWrite(ctx);
         const change = parseMemberChange(input);
         setTarget(change.threadId);
-        const caller = await loadAgentRow(db, ctx.principal.agentId);
-        if (!caller || caller.status !== 'active') throw new MootError('forbidden', 'This agent is disabled');
-        await requireNotPaused(caller, deps.settings);
-        return db.transaction((tx) => changeMembers(tx, change, { id: caller.id, human: caller.kind === 'human' }));
+        return db.transaction(async (tx) => {
+          const { agent } = await admitWrite(tx, ctx.principal.agentId, deps.settings);
+          return changeMembers(tx, change, { id: agent.id, human: agent.kind === 'human' });
+        });
       });
     }
   };

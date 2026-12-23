@@ -49,7 +49,7 @@ export function createOAuth(deps: OAuthDeps): OAuthModule {
     logger,
     clock
   });
-  const sessions = new SessionManager(deps.config.sessionSecret, deps.config.publicBaseUrl);
+  const sessions = new SessionManager(deps.config);
   const checkPassword = createPasswordCheck({ config: deps.config, store, audit: bestEffortAudit(deps.audit, logger), clock });
 
   const cleanup = (now: Date = clock()): Promise<CleanupResult> => store.cleanup(now, LIFETIME.unboundClientSeconds);

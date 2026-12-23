@@ -271,7 +271,7 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
     .argument('[body...]', 'message text, or - to read it from stdin')
     .option('--to <agents>', 'recipient agent id(s), or the members of a new group; comma-separated or repeated. Leave out in a group or broadcast', listOpt)
     .option('--thread <id>', 'post into an existing thread')
-    .addOption(new Option('--kind <kind>', 'kind of the new thread (default direct); in a group or broadcast only an @agent-id in the text wakes that agent').choices(THREAD_KIND_VALUES))
+    .addOption(new Option('--kind <kind>', 'kind of the new thread (default direct); in a group or broadcast only an @agent-id in the text wakes that agent, except that a reply to a broadcast always wakes the agent that started it').choices(THREAD_KIND_VALUES))
     .option('--subject <text>', 'subject of a new thread')
     .addOption(new Option('--intent <intent>', 'message intent').choices(INTENT_VALUES))
     .option('--reply-to <message-id>', 'the message this replies to (intent defaults to reply)')

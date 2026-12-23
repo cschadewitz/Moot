@@ -33,7 +33,12 @@ paused.
 
 - Posting, and changing group members: `agent_paused` (403), before any other check on the message. Reading, waiting and
   acking still work, and messages to it are still delivered.
+- The check is repeated in the transaction that writes (`admitWrite` in core). A post already being stored when the pause
+  is saved finishes before the pause returns; after that, nothing more from the agent is stored.
 - The dispatcher leaves its wakes `pending`. They go out, as one wake, after it is resumed.
+  A wake is not recalled: one the dispatcher was already working on when the pause was saved may still be sent, and the
+  agent it starts can read but not post.
+- Items for a paused agent's ingest sources are refused with 503, so the provider can send them again (ingest.md).
 - No pending-24h alert while paused.
 - `updateAgent({ paused })` sets or clears `paused_at`; repeating it changes nothing.
 

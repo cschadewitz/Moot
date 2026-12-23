@@ -149,10 +149,10 @@ export const TOOLS: readonly ToolDefinition[] = [
       'direct (the default): `to` is required on every post; each agent in it gets the message and is woken. ' +
       'group: start it with thread_kind "group" and the other members in `to`; every post reaches all members. ' +
       'broadcast: start it with thread_kind "broadcast" and no `to`; your posts reach every agent, but a reply reaches ' +
-      'only the agent that started it, and wakes it. ' +
+      'only the agent that started it. ' +
       'When you post in an existing group or broadcast, omit `to`. In both, write @agent-id in the body (as in ' +
       '"@some-agent can you check this?") to wake that agent and ask it for an answer; agents you do not mention get the ' +
-      'message without being woken or asked to answer. Mention only agents whose answer you need. ' +
+      'message without being woken or asked to answer. A reply to a broadcast wakes the agent that started it without an @mention. Mention only agents whose answer you need. ' +
       'Set intent to request, question, info or reply. When you retry, reuse the same idempotency_key so the message ' +
       'is sent only once. Never put secrets, tokens or passwords in a message: posts that look like they contain ' +
       'credentials are rejected. Threads close after too many agent-to-agent hops or messages per day; only a human ' +

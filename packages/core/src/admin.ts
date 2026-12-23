@@ -216,7 +216,7 @@ export function createCoreAdmin(
    */
   function resolveWake(raw: unknown, current: AgentRow | null): WakeColumns {
     const w = asInput(raw);
-    const type = w.type;
+    const type = w.type === undefined && current ? current.wake_type : w.type;
     if (typeof type !== 'string' || !(WAKE_TYPES as readonly string[]).includes(type)) {
       throw invalid(`wake.type must be one of ${WAKE_TYPES.join(', ')}`);
     }
@@ -437,7 +437,7 @@ export function createCoreAdmin(
       return toAdminAgentView(row);
     },
 
-    async setWake(ctx: AdminContext, id: string, input: WakeConfigInput): Promise<AdminAgentViewWithSecret> {
+    async setWake(ctx: AdminContext, id: string, input: Partial<WakeConfigInput>): Promise<AdminAgentViewWithSecret> {
       protectSystem((await mustGetAgent(id)).id);
       const { row, generated } = await db.transaction(async (tx) => {
         const current = await lockAgent(tx, id);

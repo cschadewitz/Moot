@@ -7,6 +7,7 @@ import {
   type CreateAgentInput,
   type MootConfig,
   type Principal,
+  type Queryable,
   type RequestContext,
   type Scope
 } from '@moot/shared';
@@ -73,4 +74,22 @@ export async function expectMootError(p: Promise<unknown>, code: string): Promis
 export async function count(env: Env, sql: string, params: unknown[] = []): Promise<number> {
   const r = await env.t.db.query<{ n: number }>(sql, params);
   return Number(r.rows[0]?.n ?? 0);
+}
+
+/** Run `during` while `lock` is held in another transaction. What waits for the lock goes on when it returns. */
+export async function whileLocked(env: Env, lock: (tx: Queryable) => Promise<unknown>, during: () => Promise<void>): Promise<void> {
+  await env.t.db.transaction(async (tx) => {
+    await lock(tx);
+    await during();
+  });
+}
+
+/** Resolves once `n` sessions of the test database wait for a lock. */
+export async function lockWaiters(env: Env, n: number): Promise<void> {
+  for (let i = 0; i < 500; i++) {
+    const waiting = await count(env, `SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`);
+    if (waiting === n) return;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  throw new Error(`expected ${n} sessions waiting for a lock`);
 }

@@ -291,7 +291,7 @@ export class FakeCoreAdmin extends Recorder implements CoreAdmin {
     this.rec('updateAgent', ctx, id, input);
     return adminAgent(id);
   }
-  async setWake(ctx: AdminContext, id: string, input: WakeConfigInput): Promise<AdminAgentView> {
+  async setWake(ctx: AdminContext, id: string, input: Partial<WakeConfigInput>): Promise<AdminAgentView> {
     this.rec('setWake', ctx, id, input);
     return adminAgent(id);
   }
@@ -371,7 +371,7 @@ export class FakeHealth extends Recorder implements HealthService {
     return [
       {
         agent_id: 'grok', display_name: 'Grok Bot', kind: 'agent', status: 'active', paused: false, wake_type: 'webhook', last_seen_at: null,
-        unread: 0, waiting: 0, oldest_waiting_at: null, last_wake_at: null, wakes_pending: 0, wakes_retrying: 0, wakes_dead: 0,
+        unread: 0, unacked: 0, waiting: 0, oldest_waiting_at: null, last_wake_at: null, wakes_pending: 0, wakes_retrying: 0, wakes_dead: 0,
         last_wake_error: null, level: 'warning', reasons: ['Never seen.']
       }
     ];

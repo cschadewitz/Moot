@@ -1,7 +1,7 @@
 import { type AuditLog, type Db, type Logger, type MootConfig, type NotificationKind, type Notifier, type SettingsService } from '@moot/shared';
 import { SYSTEM_AGENT_ID } from './agents.js';
 import { insertMessage, insertThread } from './store.js';
-import { lockSender } from './util.js';
+import { holdSettings, lockSender } from './util.js';
 
 /**
  * Owner notifications (design Q10): a Moot message from the system agent `moot` to
@@ -16,7 +16,6 @@ export function createNotifier(db: Db, config: MootConfig, logger: Logger, audit
     async notifyOwner(kind: NotificationKind, text: string, opts?: { dedupeKey?: string }): Promise<void> {
       try {
         const target = config.notifyAgentId;
-        const { max_hops } = await settings.get();
         const outcome = await db.transaction(async (tx) => {
           if (opts?.dedupeKey) {
             const claim = await tx.query(
@@ -35,6 +34,8 @@ export function createNotifier(db: Db, config: MootConfig, logger: Logger, audit
           if (status !== 'active') return { type: 'log' as const, reason: 'notify_agent_disabled' };
 
           await lockSender(tx, SYSTEM_AGENT_ID);
+          await holdSettings(tx);
+          const { max_hops } = await settings.get(tx);
           const threadId = await insertThread(tx, {
             subject: `Moot alert: ${kind}`,
             createdBy: SYSTEM_AGENT_ID,

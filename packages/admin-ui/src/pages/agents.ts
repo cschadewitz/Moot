@@ -199,9 +199,8 @@ ${a.id === SYSTEM_AGENT_ID ? a.description && html`<p>${a.description}</p>` : fo
     save('wake', async (r, id) => {
       const debounce_s = int(r.form, 'debounce_s', 'Wait between wake-ups');
       const daily_cap = text(r.form, 'daily_cap') === '' ? null : int(r.form, 'daily_cap', 'Most wake-ups per day');
-      // The type has to be the current one: with it, the fields left out (URL, secret, skipped intents) stay as they are.
-      const { wake } = await core.getAgent(r.actx, id);
-      await core.setWake(r.actx, id, { type: wake.type, debounce_s, daily_cap });
+      // Timing only: the type, URL, secret and skipped intents stay whatever they are by the time this is saved.
+      await core.setWake(r.actx, id, { debounce_s, daily_cap });
       return 'Wake-ups saved.';
     });
     save('broadcast', (r, id) => {

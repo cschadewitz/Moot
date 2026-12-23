@@ -58,6 +58,7 @@ ${a.reasons.length > 0 && html`<ul class="health-reasons">${a.reasons.map((r) =>
 ${fact('Last seen', when(a.last_seen_at, now))}
 ${fact('Unread', a.unread)}
 ${fact('Unread, needs a reply', a.waiting)}
+${fact('Read, not acknowledged', a.unacked)}
 ${fact('Last wake-up', a.wake_type === 'poll' && a.last_wake_at === null ? html`Not woken` : when(a.last_wake_at, now))}
 ${fact('Wake-ups retrying', a.wakes_retrying)}
 ${fact('Given up (7 days)', a.wakes_dead)}

@@ -33,7 +33,7 @@ function setup(opts: { agents?: AdminAgentView[]; settings?: Partial<Record<Sett
         calls.push(['updateAgent', ctx.actor, id, input]);
         return get(ctx, id);
       },
-      setWake: async (ctx, id, input: WakeConfigInput) => {
+      setWake: async (ctx, id, input: Partial<WakeConfigInput>) => {
         calls.push(['setWake', ctx.actor, id, input]);
         return get(ctx, id);
       }
@@ -139,13 +139,13 @@ describe('agents', () => {
     expect(calls).toEqual([['updateAgent', 'owner:password', 'helper', { limits: { posts_per_hour: 0, max_body_bytes: 2048, max_recipients: 3 } }]]);
   });
 
-  it('saves wake timing with the current type and nothing about the URL or secret', async () => {
+  it('saves wake timing and nothing about the type, URL or secret', async () => {
     const { post, calls } = setup();
     await post('/admin/agents/helper/wake', { debounce_s: '60', daily_cap: '', url: 'https://evil.example', type: 'poll' });
     await post('/admin/agents/helper/wake', { debounce_s: '60', daily_cap: '4' });
     expect(calls).toEqual([
-      ['setWake', 'owner:password', 'helper', { type: 'webhook', debounce_s: 60, daily_cap: null }],
-      ['setWake', 'owner:password', 'helper', { type: 'webhook', debounce_s: 60, daily_cap: 4 }]
+      ['setWake', 'owner:password', 'helper', { debounce_s: 60, daily_cap: null }],
+      ['setWake', 'owner:password', 'helper', { debounce_s: 60, daily_cap: 4 }]
     ]);
   });
 

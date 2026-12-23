@@ -58,17 +58,17 @@ describe('agent health', () => {
     expect(Object.keys(h)).toEqual(['hook', 'person', 'poller', 'sender']);
     expect(h.hook).toEqual({
       agent_id: 'hook', display_name: 'HOOK', kind: 'agent', status: 'active', paused: false, wake_type: 'webhook',
-      last_seen_at: ago(1).toISOString(), unread: 0, waiting: 0, oldest_waiting_at: null, last_wake_at: null,
+      last_seen_at: ago(1).toISOString(), unread: 0, unacked: 0, waiting: 0, oldest_waiting_at: null, last_wake_at: null,
       wakes_pending: 0, wakes_retrying: 0, wakes_dead: 0, last_wake_error: null, level: 'ok', reasons: []
     });
   });
 
-  it('counts unread and waiting messages, and treats skipped wakes as normal', async () => {
+  it('counts unread, unacknowledged and waiting messages, and treats skipped wakes as normal', async () => {
     await message('poller', { sent: 20 });
     await message('poller', { sent: 30, intent: 'info' });
     await message('poller', { sent: 40, read: 2 });
     await message('poller', { sent: 50, acked: 2 });
-    expect((await health()).poller).toMatchObject({ unread: 3, waiting: 1, oldest_waiting_at: ago(20).toISOString(), level: 'ok', reasons: [] });
+    expect((await health()).poller).toMatchObject({ unread: 2, unacked: 1, waiting: 1, oldest_waiting_at: ago(20).toISOString(), level: 'ok', reasons: [] });
   });
 
   it('reports a message that asks for a reply and waited over 24 hours', async () => {

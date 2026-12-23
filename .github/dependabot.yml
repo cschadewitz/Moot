@@ -4,3 +4,29 @@ updates:
     directory: /
     schedule:
       interval: monthly
+
+  # The root directory covers every workspace, because they share one lock file.
+  # Minor and patch updates arrive as one PR, each major update as its own.
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      npm-minor-and-patch:
+        update-types: [minor, patch]
+    ignore:
+      # The types follow the Node.js version in .nvmrc.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
+
+  # The module and the root must allow the same provider versions, so they move in one PR.
+  # CI checks the schema but never calls Cloudflare: rehearse a Cloudflare provider update before production.
+  - package-ecosystem: terraform
+    directories:
+      - /infra/cloudflare
+      - /infra/cloudflare/modules/email-relay
+    schedule:
+      interval: monthly
+    groups:
+      terraform-providers:
+        patterns: ["*"]

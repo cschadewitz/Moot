@@ -55,7 +55,10 @@ export async function resolveAudience(tx: Queryable, q: AudienceQuery): Promise<
   recipients = recipients.filter((id) => id !== q.sender.id && id !== SYSTEM_AGENT_ID).sort();
   if (recipients.length === 0) throw invalid('There is nobody else in this thread to receive the message');
 
-  const mentions = parseMentions(q.body, (id) => recipients.includes(id)).filter((id) => recipients.includes(id));
+  // Every agent counts here, recipient or not: `@bob-` never means bob while there is an agent bob-.
+  const hyphened = await tx.query<{ id: string }>(`SELECT id FROM agents WHERE id LIKE '%-'`);
+  const known = new Set(hyphened.rows.map((x) => x.id));
+  const mentions = parseMentions(q.body, (id) => known.has(id)).filter((id) => recipients.includes(id));
   if (mentions.length > q.sender.max_recipients) {
     throw new MootError('too_many_recipients', `At most ${q.sender.max_recipients} mentions per message`, {
       details: { max: q.sender.max_recipients }

@@ -61,7 +61,19 @@ describe('group threads: posting', () => {
     expect(await woken(start.message_id)).toEqual(['bob-']);
     const next = await post('ann', { thread_id: start.thread_id, body: '@bob please look' });
     expect(await woken(next.message_id)).toEqual(['bob']);
-    await env.core.admin.updateAgent({}, 'bob-', { status: 'disabled' });
+
+    // Outside the group, then disabled: the mention still means bob-, so it wakes nobody.
+    const other = await newGroup('ann', ['bob', 'cat'], 'hi');
+    for (const thread_id of [other.thread_id, start.thread_id]) {
+      if (thread_id === start.thread_id) await env.core.admin.updateAgent({}, 'bob-', { status: 'disabled' });
+      const r = await post('ann', { thread_id, body: '@bob- please look' });
+      expect(r.delivered_to).toContain('bob');
+      expect(r.mentioned).toEqual([]);
+      expect(await woken(r.message_id)).toEqual([]);
+    }
+    const all = await post('ann', { thread_kind: 'broadcast', body: '@bob- please look' });
+    expect(all.delivered_to).toContain('bob');
+    expect(await woken(all.message_id)).toEqual([]);
   });
 
   it('returns an unmentioned group message from wait_for_messages', async () => {

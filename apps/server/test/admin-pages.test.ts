@@ -137,6 +137,13 @@ describe('admin pages and agents together', () => {
     expect(stats).toContain('Release');
     const s = await a.core.stats.messages(by, { days: 30 });
     expect(s.agents.find((x) => x.agent_id === 'duet')!.response.replies).toBeGreaterThan(0);
+
+    await a.core.admin.createAgent(by, { id: 'quiet', display_name: 'Quiet', provider: 'test', kind: 'agent' });
     expect(await page('/admin/health')).toContain('Duet the First');
+    // An agent's thread link shows only its threads.
+    const health = await (await a.app.request(`${ORIGIN}/admin/health`, { headers: { cookie } })).text();
+    const link = (id: string): string => new RegExp(`href="(/admin/threads[^"]*=${id})"`).exec(health)![1]!;
+    expect(await page(link('duet'))).toContain('Release');
+    expect(await page(link('quiet'))).toContain('No threads match.');
   });
 });

@@ -65,7 +65,7 @@ ${fact('Given up (7 days)', a.wakes_dead)}
 </dl>
 <p class="muted health-small">${WOKEN_BY[a.wake_type]}</p>
 <p class="row health-links"><a href="/admin/agents/${id}">Settings<span class="visually-hidden"> of ${a.display_name}</span></a>
-<a href="/admin/threads?agent_id=${id}">Threads<span class="visually-hidden"> of ${a.display_name}</span></a></p>
+<a href="/admin/threads?agent=${id}">Threads<span class="visually-hidden"> of ${a.display_name}</span></a></p>
 </li>`;
 }
 

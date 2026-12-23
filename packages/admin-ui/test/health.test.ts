@@ -28,7 +28,7 @@ describe('health page', () => {
     expect(text).toMatch(/<dt>Read, not acknowledged<\/dt><dd>17<\/dd>/);
     for (const s of ['Problem: 1', 'Warning: 1', 'OK: 1', 'Off: 1', 'Has not read 3 messages.']) expect(text).toContain(s);
     expect(text).toContain('href="/admin/agents/d-bad"');
-    expect(text).toContain('href="/admin/threads?agent_id=d-bad"');
+    expect(text).toContain('href="/admin/threads?agent=d-bad"');
     expect(text).toContain('<time datetime="2026-01-02T03:04:05.000Z">2026-01-02 03:04 UTC</time>');
     expect(text).toMatch(/Read at <time datetime="[^"]+">\d{4}-\d\d-\d\d \d\d:\d\d UTC<\/time>/);
   });

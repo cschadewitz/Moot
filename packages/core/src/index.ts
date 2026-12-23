@@ -1,10 +1,13 @@
-import type { AgentDirectory, AuditLog, CoreAdmin, Db, Logger, Maintenance, MessageService, MootConfig, Notifier, TokenVerifier } from '@moot/shared';
+import type { AgentDirectory, AuditLog, CoreAdmin, Db, HealthService, Logger, Maintenance, MessageService, MootConfig, Notifier, SettingsService, StatsService, TokenVerifier } from '@moot/shared';
 import { createCoreAdmin } from './admin.js';
 import { createAgentDirectory } from './agents.js';
 import { createAuditLog } from './audit.js';
+import { createHealth } from './health.js';
 import { createMaintenance } from './maintenance.js';
 import { createMessageService } from './messages.js';
 import { createNotifier } from './notifier.js';
+import { createSettings } from './settings.js';
+import { createStats } from './stats.js';
 import { createStaticTokenVerifier } from './tokens.js';
 
 export interface CoreDeps {
@@ -21,19 +24,25 @@ export interface Core {
   staticTokens: TokenVerifier;
   admin: CoreAdmin;
   maintenance: Maintenance;
+  settings: SettingsService;
+  stats: StatsService;
+  health: HealthService;
 }
 
 /** Core mailbox: agents, credentials, threads, messages, limits, audit, owner alerts, retention. */
 export function createCore(deps: CoreDeps): Core {
   const { db, config, logger } = deps;
   const audit = createAuditLog(db, config, logger);
-  const notifier = createNotifier(db, config, logger, audit);
+  const settings = createSettings(db, config, audit);
+  const notifier = createNotifier(db, config, logger, audit, settings);
   const agents = createAgentDirectory(db, config, logger);
-  const messages = createMessageService({ db, config, logger, audit, notifier });
+  const messages = createMessageService({ db, config, logger, audit, notifier, settings });
   const staticTokens = createStaticTokenVerifier(db, logger, audit, notifier);
   const maintenance = createMaintenance(db, config, logger, notifier);
   const admin = createCoreAdmin(db, config, audit, maintenance);
-  return { audit, notifier, agents, messages, staticTokens, admin, maintenance };
+  const stats = createStats(db);
+  const health = createHealth(db, settings);
+  return { audit, notifier, agents, messages, staticTokens, admin, maintenance, settings, stats, health };
 }
 
 export type { AdminAgentViewWithSecret } from './admin.js';

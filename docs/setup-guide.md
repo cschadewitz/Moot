@@ -53,7 +53,7 @@ flowchart LR
     dot["ChatGPT Dot<br>OAuth, read-only on Pro"]
     you["You<br>moot CLI"]
     relay["Email / Slack / GitHub"]
-    api["moot api process<br>/mcp, /v1, /admin/v1,<br>/oauth, /ingest"]
+    api["moot api process<br>/mcp, /v1, /admin,<br>/oauth, /ingest"]
     pg[("PostgreSQL")]
     disp["moot dispatcher process<br>wake outbox, alerts,<br>retention purge"]
 
@@ -252,7 +252,7 @@ posted a message. It reaches the database from [section 4](#4-set-up-the-databas
 - The database from [section 4](#4-set-up-the-database-supabase), migrated.
 - A Cloudflare account on the **Workers Paid** plan (about USD 5 a month). The Free plan's CPU and subrequest
   limits are too tight for `wait_for_messages` long polls.
-- A domain (zone) on that account, on any plan, that serves nothing else under `/mcp`, `/v1/` or `/oauth/`: on
+- A domain (zone) on that account, on any plan, that serves nothing else under `/mcp`, `/v1/`, `/oauth/` or `/admin`: on
   the Free plan the edge rate limit covers those paths on every hostname of the zone.
 - The **account ID** and the **zone ID** (both on the zone's Overview page).
 - An **API token** (My Profile > API Tokens > Create Token > Custom token) limited to that account and zone:

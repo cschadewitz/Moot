@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { createAdminUi } from '@moot/admin-ui';
 import { createApi } from '@moot/api';
 import { createCore, type Core } from '@moot/core';
 import { createDelivery, type DeliveryModule } from '@moot/delivery';
@@ -60,7 +61,16 @@ export function buildApp(deps: { db: Db; config: MootConfig; logger: Logger; fet
     messages: core.messages,
     events: delivery.events,
     verifiers: [core.staticTokens, oauth.tokens],
-    admin: { core: core.admin, oauth: oauth.clients, ingest: ingest.sources }
+    admin: { core: core.admin, oauth: oauth.clients, ingest: ingest.sources, settings: core.settings, stats: core.stats, health: core.health }
+  });
+  const adminUi = createAdminUi({
+    config,
+    logger: logger.child({ component: 'admin-ui' }),
+    owner: oauth.owner,
+    core: core.admin,
+    settings: core.settings,
+    stats: core.stats,
+    health: core.health
   });
 
   const app = new Hono();
@@ -92,6 +102,7 @@ export function buildApp(deps: { db: Db; config: MootConfig; logger: Logger; fet
   });
   app.route('/', oauth.routes);
   app.route('/', api.routes);
+  app.route('/', adminUi.routes);
   app.route('/', ingest.routes);
   app.notFound((c) => c.json({ error: { code: 'not_found', message: 'Not found' } }, 404));
   app.onError((err, c) => {

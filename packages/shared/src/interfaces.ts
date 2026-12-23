@@ -2,6 +2,8 @@
  * Service interfaces between Moot components. This file IS the code-level contract.
  * Changing it requires the lead (see contracts/README.md "Changing a contract").
  */
+import type { MootSettings, SettingKey, SettingsChange, SettingView } from './settings.js';
+import type { Queryable } from './db.js';
 import type {
   AckInput,
   AckResult,
@@ -20,7 +22,11 @@ import type {
   ReadMessagesResult,
   RequestContext,
   Scope,
+  ThreadKind,
+  ThreadStatus,
   ThreadView,
+  UpdateThreadMembersInput,
+  UpdateThreadMembersResult,
   WaitForMessagesInput,
   WakeType,
   AgentKind,
@@ -83,6 +89,22 @@ export interface MessageService {
   waitForMessages(ctx: RequestContext, input: WaitForMessagesInput, signal?: AbortSignal): Promise<ReadMessagesResult>;
   listThreads(ctx: RequestContext, input: ListThreadsInput): Promise<ListThreadsResult>;
   ack(ctx: RequestContext, input: AckInput): Promise<AckResult>;
+  /**
+   * Add or remove members of a group thread. Any member may add and may remove itself; only the thread's
+   * creator or a human may remove others. Adding posts a short note from `moot` that wakes nobody.
+   */
+  updateThreadMembers(ctx: RequestContext, input: UpdateThreadMembersInput): Promise<UpdateThreadMembersResult>;
+}
+
+/** Runtime settings (implemented by @moot/core). See contracts/settings.md. */
+export interface SettingsService {
+  /** Current values with defaults filled in. Not cached: a change applies to the next operation. */
+  get(q?: Queryable): Promise<MootSettings>;
+  list(ctx: AdminContext): Promise<SettingView[]>;
+  /** Change some settings; null resets a key to its default. All or nothing. Records each real change. */
+  update(ctx: AdminContext, patch: Partial<Record<SettingKey, unknown>>): Promise<SettingView[]>;
+  /** Change log, newest first. */
+  changes(ctx: AdminContext, q: { limit?: number; before_id?: number; target_type?: 'setting' | 'agent'; target?: string }): Promise<SettingsChange[]>;
 }
 
 // ---------------------------------------------------------------------------
@@ -124,6 +146,8 @@ export interface PurgeResult {
 
 export interface AdminContext {
   ip?: string | null;
+  /** Who is acting: owner:github, owner:password, or admin-token (the default). */
+  actor?: string;
 }
 
 export interface AdminAgentView {
@@ -133,7 +157,9 @@ export interface AdminAgentView {
   kind: AgentKind;
   description: string | null;
   can_write: boolean;
+  can_broadcast: boolean;
   status: AgentStatus;
+  paused_at: string | null;
   wake: {
     type: WakeType;
     url: string | null;
@@ -177,7 +203,10 @@ export interface UpdateAgentInput {
   provider?: string;
   description?: string | null;
   can_write?: boolean;
+  can_broadcast?: boolean;
   status?: AgentStatus;
+  /** true pauses the agent, false resumes it. */
+  paused?: boolean;
   limits?: { posts_per_hour?: number; max_body_bytes?: number; max_recipients?: number };
 }
 
@@ -223,10 +252,37 @@ export interface WakeOutboxRow {
 
 export interface AdminThreadDetail {
   thread: ThreadView;
-  messages: Array<Omit<MessageView, 'acked'> & { recipients: Array<{ agent_id: string; delivered_at: string | null; acked_at: string | null; woken_at: string | null }> }>;
+  messages: Array<Omit<MessageView, 'acked'> & { recipients: Array<{ agent_id: string; delivered_at: string | null; acked_at: string | null; woken_at: string | null; expects_reply: boolean }> }>;
+}
+
+export interface AdminListThreadsQuery {
+  limit?: number;
+  /** Opaque cursor from a previous next_cursor. */
+  before?: string;
+  status?: ThreadStatus;
+  kind?: ThreadKind;
+  agent_id?: string;
+}
+
+/** A post by the owner from the admin page. With thread_id it continues that thread, else it starts one. */
+export interface OwnerPostInput {
+  thread_id?: string;
+  thread_kind?: ThreadKind;
+  to?: string[];
+  subject?: string;
+  body: string;
+  idempotency_key?: string;
 }
 
 export interface CoreAdmin {
+  /** Every thread, newest activity first. */
+  listThreads(ctx: AdminContext, q: AdminListThreadsQuery): Promise<{ threads: ThreadView[]; next_cursor: string | null }>;
+  /**
+   * Post as the owner's human agent (settings.owner_agent_id). In a thread it does not belong to, the human
+   * joins first; in a direct thread `to` defaults to every other participant.
+   */
+  postAsOwner(ctx: AdminContext, input: OwnerPostInput): Promise<PostMessageResult>;
+  updateThreadMembers(ctx: AdminContext, input: UpdateThreadMembersInput): Promise<UpdateThreadMembersResult>;
   listAgents(ctx: AdminContext): Promise<AdminAgentView[]>;
   getAgent(ctx: AdminContext, id: string): Promise<AdminAgentView>;
   /** generated_secret: a whsec_ secret Moot generated for a webhook wake, returned exactly once. */
@@ -242,6 +298,98 @@ export interface CoreAdmin {
   getThread(ctx: AdminContext, threadId: string): Promise<AdminThreadDetail>;
   setThreadStatus(ctx: AdminContext, threadId: string, status: 'open' | 'closed', reason?: string): Promise<ThreadView>;
   purge(ctx: AdminContext): Promise<PurgeResult>;
+}
+
+// ---------------------------------------------------------------------------
+// Statistics and health (implemented by @moot/core; contracts/stats.md)
+// ---------------------------------------------------------------------------
+
+export interface StatsQuery {
+  /** Look back this many days (1..3650, default 30); null for all time. */
+  days?: number | null;
+}
+export interface SizeStats {
+  /** Messages whose size is known. */
+  measured: number;
+  total_bytes: number;
+  avg_bytes: number | null;
+  max_bytes: number | null;
+}
+export interface ResponseStats {
+  /** Replies measured. */
+  replies: number;
+  avg_s: number | null;
+  median_s: number | null;
+  max_s: number | null;
+  min_s: number | null;
+}
+export interface MessageStats {
+  range: { from: string | null; to: string; days: number | null };
+  all: { messages: number; size: SizeStats; response: ResponseStats };
+  /** Every active agent except `moot`, plus any other that posted in the range. */
+  agents: Array<{ agent_id: string; display_name: string; kind: AgentKind; messages: number; size: SizeStats; response: ResponseStats }>;
+  /** The busiest threads, at most 50. thread_count is the full number. */
+  threads: Array<{ thread_id: string; subject: string | null; kind: ThreadKind; messages: number; size: SizeStats }>;
+  thread_count: number;
+  /** One entry per UTC day in the range, zeros included. */
+  daily: Array<{ date: string; messages: number; bytes: number; by_agent: Record<string, number> }>;
+}
+export interface StatsService {
+  messages(ctx: AdminContext, q: StatsQuery): Promise<MessageStats>;
+}
+
+export interface AgentHealth {
+  agent_id: string;
+  display_name: string;
+  kind: AgentKind;
+  status: AgentStatus;
+  paused: boolean;
+  wake_type: WakeType;
+  last_seen_at: string | null;
+  /** Deliveries not acked. */
+  unread: number;
+  /** Of those, never read and asking for a reply. */
+  waiting: number;
+  oldest_waiting_at: string | null;
+  last_wake_at: string | null;
+  wakes_pending: number;
+  /** Failed and still being retried. */
+  wakes_retrying: number;
+  /** Given up in the last 7 days. */
+  wakes_dead: number;
+  last_wake_error: string | null;
+  level: 'ok' | 'warning' | 'problem' | 'off';
+  /** Plain sentences explaining the level. Empty when ok. */
+  reasons: string[];
+}
+export interface HealthService {
+  agents(ctx: AdminContext): Promise<AgentHealth[]>;
+}
+
+// ---------------------------------------------------------------------------
+// Owner sign-in for the admin page (implemented by @moot/oauth; contracts/auth.md)
+// ---------------------------------------------------------------------------
+
+export interface OwnerSession {
+  method: 'github' | 'password';
+  /** ISO expiry. */
+  expiresAt: string;
+  /** Put in every form as `csrf`. */
+  csrf: string;
+}
+export type OwnerSignInResult = { ok: true; setCookies: string[] } | { ok: false; status: 400 | 401 | 429; message: string };
+
+export interface OwnerAuth {
+  /** GitHub when it is configured, otherwise the owner password; null when neither is. */
+  method(): 'github' | 'password' | null;
+  signInWithPassword(input: { password: string; ip: string | null }): Promise<OwnerSignInResult>;
+  /** Where to send the browser, and the cookies to set. The callback returns it to `returnTo` (a path under /admin). */
+  startGithubSignIn(returnTo: string): { location: string; setCookies: string[] } | null;
+  /** The admin session in a Cookie header, or null. */
+  session(cookieHeader: string | null | undefined): OwnerSession | null;
+  checkCsrf(cookieHeader: string | null | undefined, token: string | null | undefined): boolean;
+  /** Set-Cookie headers that end the session. */
+  signOut(): string[];
 }
 
 export interface OAuthClientView {

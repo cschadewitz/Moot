@@ -3,11 +3,14 @@ import type {
   AuditLog,
   CoreAdmin,
   EventsService,
+  HealthService,
   IngestSourceAdmin,
   Logger,
   MessageService,
   MootConfig,
   OAuthClientAdmin,
+  SettingsService,
+  StatsService,
   TokenVerifier
 } from '@moot/shared';
 import type { AuthFailureLimiter } from './limiter.js';
@@ -20,7 +23,7 @@ export interface ApiDeps {
   messages: MessageService;
   events: EventsService;
   verifiers: TokenVerifier[];
-  admin: { core: CoreAdmin; oauth: OAuthClientAdmin; ingest: IngestSourceAdmin };
+  admin: { core: CoreAdmin; oauth: OAuthClientAdmin; ingest: IngestSourceAdmin; settings: SettingsService; stats: StatsService; health: HealthService };
 }
 
 export interface ApiModule {

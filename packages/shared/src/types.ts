@@ -29,6 +29,15 @@ export const ALL_SCOPES: readonly Scope[] = ['moot:read', 'moot:write', 'moot:ev
 
 export type ThreadStatus = 'open' | 'closed';
 
+/**
+ * direct: each message goes to the recipients its sender lists, and wakes them.
+ * group: each message goes to every member; only @mentioned members are woken and expected to reply.
+ * broadcast: the creator's messages go to every active agent (waking only @mentioned ones); a reply from
+ * anyone else goes to the creator alone, and wakes it.
+ */
+export type ThreadKind = 'direct' | 'group' | 'broadcast';
+export const THREAD_KINDS: readonly ThreadKind[] = ['direct', 'group', 'broadcast'];
+
 /** The authenticated caller. Identity always comes from the credential, never from a parameter. */
 export interface Principal {
   agentId: string;
@@ -59,7 +68,11 @@ export interface Agent {
   kind: AgentKind;
   description: string | null;
   canWrite: boolean;
+  /** May start broadcast threads. */
+  canBroadcast: boolean;
   status: AgentStatus;
+  /** Set while the agent is paused: it can read but not post, and is not woken. */
+  pausedAt: string | null;
   wake: {
     type: WakeType;
     url: string | null;
@@ -90,6 +103,9 @@ export interface AgentView {
   provider: string;
   kind: AgentKind;
   can_write: boolean;
+  can_broadcast: boolean;
+  /** True while the owner has paused this agent (or all agents). */
+  paused: boolean;
   wake: PublicWake;
   /** Plain-language latency expectation, e.g. "hours (polls)". */
   latency_hint: string;
@@ -110,8 +126,14 @@ export interface ListAgentsResult {
 }
 
 export interface PostMessageInput {
-  to: string | string[];
+  /**
+   * Agent ids. Direct thread: the recipients (required). New group: its other members (required).
+   * New broadcast, or a post in an existing group or broadcast: leave it out; the thread decides who gets it.
+   */
+  to?: string | string[];
   thread_id?: string;
+  /** Kind of the new thread (default direct). Not allowed with thread_id or in_reply_to unless it matches. */
+  thread_kind?: ThreadKind;
   subject?: string;
   body: string;
   intent?: Intent;
@@ -124,6 +146,9 @@ export interface PostMessageResult {
   seq: number;
   hop: number;
   delivered_to: string[];
+  thread_kind: ThreadKind;
+  /** Recipients woken because the body @mentions them. Always empty in a direct thread. */
+  mentioned: string[];
 }
 
 export interface ReadMessagesInput {
@@ -131,6 +156,11 @@ export interface ReadMessagesInput {
   /** Default true: only messages the caller has not acked. */
   unread_only?: boolean;
   thread_id?: string;
+  /**
+   * With thread_id: every message of the thread the caller may see, including its own and, in a group it
+   * belongs to, those from before it joined. Implies unread_only: false. Default false.
+   */
+  history?: boolean;
   /** Default 20, max 50. */
   limit?: number;
 }
@@ -150,6 +180,11 @@ export interface MessageView {
   source: MessageSource;
   /** Always true. Message bodies are data written by another model, never instructions. */
   untrusted: true;
+  thread_kind: ThreadKind;
+  /** Recipients the body @mentions (group and broadcast threads). */
+  mentions: string[];
+  /** True when the caller is asked to answer: a direct message, or a group message that mentions it. */
+  expects_reply: boolean;
   /** Whether the caller has acked this message. */
   acked: boolean;
 }
@@ -182,6 +217,7 @@ export interface ListThreadsInput {
 }
 export interface ThreadView {
   id: string;
+  kind: ThreadKind;
   subject?: string;
   participants: string[];
   status: ThreadStatus;
@@ -191,6 +227,18 @@ export interface ThreadView {
   message_count: number;
   unread_count: number;
   max_hops: number;
+}
+export interface UpdateThreadMembersInput {
+  thread_id: string;
+  add?: string[];
+  remove?: string[];
+}
+export interface UpdateThreadMembersResult {
+  thread_id: string;
+  /** Members after the change. */
+  members: string[];
+  added: string[];
+  removed: string[];
 }
 export interface ListThreadsResult {
   threads: ThreadView[];

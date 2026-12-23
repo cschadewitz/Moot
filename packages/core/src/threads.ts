@@ -1,8 +1,9 @@
-import type { Queryable, ThreadStatus, ThreadView } from '@moot/shared';
+import type { Queryable, ThreadKind, ThreadStatus, ThreadView } from '@moot/shared';
 import { isoReq } from './util.js';
 
 export interface ThreadViewRow {
   id: string;
+  kind: ThreadKind;
   subject: string | null;
   status: ThreadStatus;
   created_by: string;
@@ -17,6 +18,7 @@ export interface ThreadViewRow {
 export function toThreadView(r: ThreadViewRow): ThreadView {
   const v: ThreadView = {
     id: r.id,
+    kind: r.kind,
     participants: r.participants ?? [],
     status: r.status,
     created_by: r.created_by,
@@ -32,7 +34,7 @@ export function toThreadView(r: ThreadViewRow): ThreadView {
 
 /** Column list for a ThreadView row; `$1` is the agent whose unread count is wanted, or NULL for all recipients. */
 export const THREAD_VIEW_COLUMNS = `
-  t.id, t.subject, t.status, t.created_by, t.created_at, t.last_message_at, t.max_hops,
+  t.id, t.kind, t.subject, t.status, t.created_by, t.created_at, t.last_message_at, t.max_hops,
   ARRAY(SELECT p2.agent_id FROM thread_participants p2 WHERE p2.thread_id = t.id ORDER BY p2.joined_at, p2.agent_id) AS participants,
   (SELECT count(*)::int FROM messages m WHERE m.thread_id = t.id) AS message_count,
   (SELECT count(*)::int FROM deliveries d WHERE d.thread_id = t.id AND d.acked_at IS NULL

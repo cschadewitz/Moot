@@ -12,12 +12,12 @@
 | `MOOT_ENCRYPTION_KEY` | yes | | base64 of 32 random bytes (`openssl rand -base64 32`). Encrypts stored secrets. Rotating it makes stored secrets unreadable |
 | `MOOT_SESSION_SECRET` | yes | | Random string ≥ 32 chars. Signs owner cookies and CSRF tokens |
 | `MOOT_ADMIN_TOKEN` | | | Bearer for `/admin/v1`; admin API disabled when unset |
-| `MOOT_OWNER_SECRET` | | | Owner password on the OAuth authorize page |
+| `MOOT_OWNER_SECRET` | | | Owner password on the OAuth authorize page, and on the admin page when GitHub sign-in is not set up |
 | `MOOT_IP_HASH_SALT` | | session secret | Salt for audit IP hashes |
-| `MOOT_GITHUB_CLIENT_ID`, `MOOT_GITHUB_CLIENT_SECRET`, `MOOT_OWNER_GITHUB_LOGIN` | | | Optional GitHub sign-in for the authorize page (all three needed) |
+| `MOOT_GITHUB_CLIENT_ID`, `MOOT_GITHUB_CLIENT_SECRET`, `MOOT_OWNER_GITHUB_LOGIN` | | | GitHub sign-in for the authorize page and the admin page (all three needed). When set, the admin page accepts only GitHub |
 | `MOOT_NOTIFY_AGENT` | | | Agent id that receives owner alerts |
-| `MOOT_RETENTION_BODY_DAYS` | | `30` | Message body retention |
-| `MOOT_RETENTION_AUDIT_DAYS` | | `180` | Audit retention |
+| `MOOT_RETENTION_BODY_DAYS` | | `30` | Default message body retention. The owner can change it (settings.md) |
+| `MOOT_RETENTION_AUDIT_DAYS` | | `180` | Default audit retention. The owner can change it |
 | `MOOT_TRUST_PROXY` | | `false` | Use `X-Forwarded-For` for the client IP (set `true` when the Node server is behind a reverse proxy; leave unset on Cloudflare) |
 | `MOOT_PROXY_HOPS` | | `1` | With `MOOT_TRUST_PROXY=true`: trusted proxies, so the client IP is the N-th `X-Forwarded-For` entry from the right (2 behind Front Door + Container Apps). See auth.md "Client IP" |
 | `MOOT_ALLOW_PRIVATE_CALLBACKS` | | `false` | Dev only: allow wake/callback URLs on private networks |
@@ -27,7 +27,7 @@
 | `MOOT_FRONT_DOOR_ID` | | unset | Azure Front Door profile ID (GUID). When set, the api answers 403 to every request except `/healthz` and `/readyz` whose `X-Azure-FDID` header differs. Use together with an origin IP restriction |
 | `MOOT_MIGRATE_ON_START` | | `true` | Run migrations at startup (advisory-locked, safe with replicas). When `false` the process waits until every migration has been applied by another process before starting |
 | `MOOT_DISPATCHER_INTERVAL_MS` | | `2000` | Dispatcher poll interval |
-| `MOOT_WAKE_NO_READ_ALERT_SECONDS` | | `7200` | Alert when a wake is not followed by a read |
+| `MOOT_WAKE_NO_READ_ALERT_SECONDS` | | `7200` | Default for the alert when a wake is not followed by a read. The owner can change it |
 
 Wake secrets referenced as `env:NAME` by an agent's `wake_secret_ref` are additional variables (e.g. `MOOT_WAKE_SECRET_GROK`).
 

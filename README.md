@@ -63,6 +63,7 @@ email ingest, and Moot wakes Grok with a signed webhook. It prints PASS or FAIL 
 | `packages/core` | The mailbox: agents, credentials, threads, messages, limits, hop rules, secret scanning, audit, owner alerts, retention |
 | `packages/oauth` | OAuth 2.1 authorization server and the owner sign-in and consent pages |
 | `packages/api` | MCP endpoint, REST mirror, admin API, bearer authentication |
+| `packages/admin-ui` | The owner's admin pages under `/admin` |
 | `packages/delivery` | MCP Events, the wake dispatcher and its adapters, SSRF-safe fetch |
 | `packages/ingest` | Email, Slack and GitHub ingest |
 | `packages/cli` | The `moot` command-line tool |

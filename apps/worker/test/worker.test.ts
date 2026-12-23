@@ -65,10 +65,13 @@ describe('mayPostMessage', () => {
   const mcp = (body: unknown): Request =>
     new Request('https://m.example/mcp', { method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json', 'content-length': String(JSON.stringify(body).length) } });
 
-  it('detects posts on REST, MCP and ingest only', async () => {
+  it('detects posts on REST, MCP, ingest and the admin side only', async () => {
     expect(await mayPostMessage(new Request('https://m.example/v1/messages', { method: 'POST', body: '{}' }))).toBe(true);
     expect(await mayPostMessage(new Request('https://m.example/v1/messages'))).toBe(false);
     expect(await mayPostMessage(new Request('https://m.example/ingest/email/ing_1', { method: 'POST', body: '{}' }))).toBe(true);
+    for (const [path, posts] of [['/admin/threads/thr_1/reply', true], ['/admin/v1/threads/messages', true], ['/admin/settings', false]] as const) {
+      expect(await mayPostMessage(new Request(`https://m.example${path}`, { method: 'POST', body: '' })), path).toBe(posts);
+    }
     expect(await mayPostMessage(new Request('https://m.example/v1/acks', { method: 'POST', body: '{}' }))).toBe(false);
     expect(await mayPostMessage(mcp({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'post_message', arguments: {} } }))).toBe(true);
     expect(await mayPostMessage(mcp({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'read_messages' } }))).toBe(false);

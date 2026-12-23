@@ -70,6 +70,9 @@ describe('read_messages', () => {
     expect(r.next_seq).toBe(b.seq);
     expect(r.messages).toHaveLength(2);
     expect(r.messages[0]).toEqual({
+      thread_kind: 'direct',
+      mentions: [],
+      expects_reply: true,
       id: a.message_id,
       seq: a.seq,
       thread_id: a.thread_id,
@@ -315,6 +318,7 @@ describe('list_threads', () => {
     expect(all.threads.map((t) => t.id)).toEqual([t1.thread_id, t3.thread_id, t2.thread_id]);
     expect(all.next_cursor).toBeNull();
     expect(all.threads[0]).toEqual({
+      kind: 'direct',
       id: t1.thread_id,
       subject: 'One',
       participants: ['grok', id].sort(),

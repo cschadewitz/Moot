@@ -257,10 +257,13 @@ workers.dev address, a rate limit that matches the hostname or exempts address r
 replacing the Hyperdrive configuration when a database setting changes, which is tested offline only.
 
 On every push, CI (`.github/workflows/ci.yml`) runs `terraform fmt -check -recursive`, `terraform init
--lockfile=readonly` against the committed `.terraform.lock.hcl` (cloudflare/cloudflare 5.14.0, hashicorp/random),
+-lockfile=readonly` against the committed `.terraform.lock.hcl` (cloudflare/cloudflare, hashicorp/random),
 `terraform validate` with the real provider, and `terraform test` with a mocked one (`tests/`).
 
 To move to a newer provider, change the version constraint in `versions.tf` and
 `modules/email-relay/versions.tf`, run `terraform init -upgrade` and
 `terraform providers lock -platform=linux_amd64 -platform=linux_arm64 -platform=darwin_amd64 -platform=darwin_arm64 -platform=windows_amd64`,
 review and commit the updated lock file, and rehearse again.
+
+Dependabot opens a pull request that does this once a month. Copy the state file before the first apply with a newer
+provider: it can write resource state that the older provider refuses to read, and going back then needs the copy.

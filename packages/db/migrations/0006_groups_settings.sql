@@ -1,6 +1,7 @@
 -- Lead-owned shared schema (contracts/database.md): group and broadcast threads, message sizes, pause and
 -- broadcast switches, runtime settings and their change log.
--- Additive only: every new column has a default, so a server built before this migration keeps working on it.
+-- Additive only: a server built before this migration keeps working on it. Every new column has a default, or is
+-- filled in by a trigger below where the right value depends on the row.
 
 -- Pause: a paused agent can still read, but cannot post, and its wakes wait until it is resumed.
 ALTER TABLE agents ADD COLUMN can_broadcast boolean NOT NULL DEFAULT true;
@@ -20,12 +21,32 @@ ALTER TABLE messages ADD COLUMN mentions text[] NOT NULL DEFAULT '{}';
 -- wake_requested: this recipient was meant to be woken (it has a wake_outbox row).
 -- expects_reply: it was also asked for an answer; response times are measured from these deliveries.
 ALTER TABLE deliveries ADD COLUMN wake_requested boolean NOT NULL DEFAULT true;
-ALTER TABLE deliveries ADD COLUMN expects_reply boolean NOT NULL DEFAULT false;
+ALTER TABLE deliveries ADD COLUMN expects_reply boolean;
 
 UPDATE messages SET body_bytes = octet_length(body) WHERE body IS NOT NULL;
-UPDATE deliveries d SET expects_reply = true
+UPDATE deliveries d SET expects_reply = m.from_agent <> 'moot' AND m.intent IS DISTINCT FROM 'info'
   FROM messages m
- WHERE m.id = d.message_id AND m.from_agent <> 'moot' AND m.intent IS DISTINCT FROM 'info';
+ WHERE m.id = d.message_id;
+ALTER TABLE deliveries ALTER COLUMN expects_reply SET NOT NULL;
+
+-- During an upgrade the previous server still posts after this migration has run, and leaves these columns out.
+-- It only knows direct threads, so the same rule as the backfill gives the right values.
+CREATE FUNCTION messages_fill_body_bytes() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  NEW.body_bytes := octet_length(NEW.body);
+  RETURN NEW;
+END $$;
+CREATE TRIGGER messages_fill_body_bytes BEFORE INSERT ON messages
+  FOR EACH ROW WHEN (NEW.body_bytes IS NULL) EXECUTE FUNCTION messages_fill_body_bytes();
+
+CREATE FUNCTION deliveries_fill_expects_reply() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  SELECT NEW.wake_requested AND m.from_agent <> 'moot' AND m.intent IS DISTINCT FROM 'info'
+    INTO NEW.expects_reply FROM messages m WHERE m.id = NEW.message_id;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER deliveries_fill_expects_reply BEFORE INSERT ON deliveries
+  FOR EACH ROW WHEN (NEW.expects_reply IS NULL) EXECUTE FUNCTION deliveries_fill_expects_reply();
 
 CREATE INDEX messages_created_idx ON messages (created_at);
 

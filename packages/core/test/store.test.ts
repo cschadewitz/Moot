@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { recordChanges } from '../src/changes.js';
 import { insertMessage, insertThread } from '../src/store.js';
-import { addAgent, setup, type Env } from './helpers.js';
+import { addAgent, ctxFor, setup, type Env } from './helpers.js';
 
 let env: Env;
 beforeAll(async () => {
@@ -48,6 +48,35 @@ describe('insertMessage', () => {
 
   it('can wake nobody', async () => {
     expect(await wakes(await post({ wake: [] }))).toEqual([]);
+  });
+});
+
+describe('messages from the previous server during an upgrade', () => {
+  /** The statements of the release before 0006_groups_settings.sql, word for word. */
+  const oldPost = (id: string, threadId: string, body: string, intent: string | null) =>
+    env.t.db.transaction(async (tx) => {
+      const ins = await tx.query<{ seq: number; created_at: Date }>(
+        `INSERT INTO messages (id, thread_id, from_agent, body, intent, in_reply_to, hop, source, idempotency_key, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, clock_timestamp())
+         ON CONFLICT (from_agent, idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING
+         RETURNING seq, created_at`,
+        [id, threadId, 'ann', body, intent, null, 0, 'mcp', null]
+      );
+      await tx.query(
+        `INSERT INTO deliveries (message_id, agent_id, seq, thread_id, created_at)
+         SELECT $1, a, $2, $3, $4 FROM unnest($5::text[]) AS a`,
+        [id, ins.rows[0]!.seq, threadId, ins.rows[0]!.created_at, ['bob']]
+      );
+    });
+
+  it('have their size and expected reply when this server reads them', async () => {
+    const threadId = await env.t.db.transaction((tx) => insertThread(tx, { subject: null, createdBy: 'ann', maxHops: 6, participants: ['ann', 'bob'] }));
+    await oldPost('msg_old_ask', threadId, 'héllo 👋', 'question');
+    await oldPost('msg_old_info', threadId, 'fyi', 'info');
+    const { messages } = await env.core.messages.readMessages(await ctxFor(env, 'bob'), { thread_id: threadId });
+    expect(messages.map((m) => [m.id, m.expects_reply])).toEqual([['msg_old_ask', true], ['msg_old_info', false]]);
+    const sizes = await env.t.db.query(`SELECT id, body_bytes FROM messages WHERE thread_id = $1 ORDER BY seq`, [threadId]);
+    expect(sizes.rows).toEqual([{ id: 'msg_old_ask', body_bytes: 11 }, { id: 'msg_old_info', body_bytes: 3 }]);
   });
 });
 

@@ -65,8 +65,8 @@ export type Outcome =
   | { status: 'rejected'; reason: string; transient: boolean; retryAfter?: number };
 
 const SOURCE_ID_RE = /^ing_[0-9A-HJKMNP-TV-Z]{26}$/;
-/** Mailbox errors worth a provider retry; everything else is final for this item. */
-const TRANSIENT_CODES = new Set(['rate_limited', 'unavailable', 'internal']);
+/** Mailbox errors worth a provider retry; everything else is final for this item. A pause ends, so its items may come again. */
+const TRANSIENT_CODES = new Set(['agent_paused', 'rate_limited', 'unavailable', 'internal']);
 const PRUNE_INTERVAL_MS = 60 * 60 * 1000;
 
 function channelFor(kind: IngestKind): Channel {

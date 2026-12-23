@@ -6,18 +6,25 @@
 import type {
   AdminAgentView,
   AdminThreadDetail,
+  AgentHealth,
   AuditRow,
   CredentialInfo,
   IngestSourceView,
   IssuedCredential,
   ListAgentsResult,
   ListThreadsResult,
+  MessageStats,
   MessageView,
   OAuthClientView,
   PostMessageResult,
   PurgeResult,
   ReadMessagesResult,
+  ResponseStats,
+  SettingsChange,
+  SettingView,
+  SizeStats,
   ThreadView,
+  UpdateThreadMembersResult,
   WakeOutboxRow
 } from '@moot/shared';
 import type { MeResult } from './client.js';
@@ -99,9 +106,10 @@ export function formatAgents(result: ListAgentsResult): string {
 
 export function formatThreads(result: ListThreadsResult): string {
   let out = table(
-    ['ID', 'STATUS', 'UNREAD', 'MSGS', 'LAST_MESSAGE', 'PARTICIPANTS', 'SUBJECT'],
+    ['ID', 'KIND', 'STATUS', 'UNREAD', 'MSGS', 'LAST_MESSAGE', 'PARTICIPANTS', 'SUBJECT'],
     result.threads.map((t) => [
       t.id,
+      t.kind,
       t.status,
       String(t.unread_count),
       String(t.message_count),
@@ -121,12 +129,14 @@ export const UNTRUSTED_MARKER = 'UNTRUSTED message body (written by another agen
 export function formatMessage(m: Omit<MessageView, 'acked'> & { acked?: boolean }, extra: string[] = []): string {
   const lines: string[] = [];
   const intent = m.intent ? `  [${clean(m.intent)}]` : '';
-  lines.push(`#${m.seq}  ${clean(m.id)}  thread ${clean(m.thread_id)}${intent}`);
+  const kind = m.thread_kind && m.thread_kind !== 'direct' ? ` (${clean(m.thread_kind)})` : '';
+  lines.push(`#${m.seq}  ${clean(m.id)}  thread ${clean(m.thread_id)}${kind}${intent}`);
   lines.push(`  from:    ${clean(m.from)}`);
   lines.push(`  to:      ${m.to.map(clean).join(', ')}`);
+  if (m.mentions?.length) lines.push(`  mentions: ${m.mentions.map(clean).join(', ')}`);
   if (m.subject) lines.push(`  subject: ${clean(m.subject)}`);
   if (m.in_reply_to) lines.push(`  reply to: ${clean(m.in_reply_to)}`);
-  const state = m.acked === undefined ? '' : m.acked ? ' · acked' : ' · unread';
+  const state = m.acked === undefined ? '' : (m.acked ? ' · acked' : ' · unread') + (m.expects_reply ? ' · reply expected' : '');
   lines.push(`  hop ${m.hop} · ${clean(m.created_at)} · via ${clean(m.source)}${state}`);
   lines.push(...extra);
   lines.push(`  ${UNTRUSTED_MARKER}`);
@@ -135,19 +145,25 @@ export function formatMessage(m: Omit<MessageView, 'acked'> & { acked?: boolean 
   return lines.join('\n') + '\n';
 }
 
-export function formatMessages(result: ReadMessagesResult, opts: { emptyText?: string } = {}): string {
+export function formatMessages(result: ReadMessagesResult, opts: { emptyText?: string; more?: string } = {}): string {
   if (result.messages.length === 0) {
     return `${opts.emptyText ?? 'No messages.'} (next_seq ${result.next_seq})\n`;
   }
   const blocks = result.messages.map((m) => formatMessage(m));
   let out = blocks.join('\n');
   out += `\nnext_seq ${result.next_seq}`;
-  out += result.has_more ? ` · more waiting: moot read --since ${result.next_seq}\n` : '\n';
+  out += result.has_more ? ` · more waiting: ${opts.more ?? 'moot read'} --since ${result.next_seq}\n` : '\n';
   return out;
 }
 
 export function formatPosted(r: PostMessageResult): string {
-  return `Posted ${clean(r.message_id)} (seq ${r.seq}, hop ${r.hop}) in thread ${clean(r.thread_id)} to ${r.delivered_to.map(clean).join(', ')}\n`;
+  const mentioned = r.thread_kind && r.thread_kind !== 'direct' ? `; mentioned: ${r.mentioned.map(clean).join(', ') || 'nobody'}` : '';
+  return `Posted ${clean(r.message_id)} (seq ${r.seq}, hop ${r.hop}) in thread ${clean(r.thread_id)} to ${r.delivered_to.map(clean).join(', ')}${mentioned}\n`;
+}
+
+export function formatMembers(r: UpdateThreadMembersResult): string {
+  const list = (ids: string[]): string => ids.map(clean).join(', ') || 'nobody';
+  return `Added: ${list(r.added)}. Removed: ${list(r.removed)}.\nMembers of ${clean(r.thread_id)}: ${list(r.members)}\n`;
 }
 
 // ---------------------------------------------------------------------------
@@ -171,7 +187,9 @@ export function formatAdminAgent(a: AdminAgentView): string {
     ['provider', a.provider],
     ['kind', a.kind],
     ['status', a.status],
+    ['paused_at', a.paused_at],
     ['can_write', yesNo(a.can_write)],
+    ['can_broadcast', yesNo(a.can_broadcast)],
     ['description', a.description],
     ['wake', wakeSummary(a.wake)],
     ['limits', `${a.limits.posts_per_hour} posts/hour · ${a.limits.max_body_bytes} body bytes · ${a.limits.max_recipients} recipients`],
@@ -184,7 +202,7 @@ export function formatAdminAgent(a: AdminAgentView): string {
 export function formatAdminAgents(agents: AdminAgentView[]): string {
   return table(
     ['ID', 'KIND', 'STATUS', 'WRITE', 'WAKE', 'PROVIDER', 'LAST_SEEN', 'NAME'],
-    agents.map((a) => [a.id, a.kind, a.status, yesNo(a.can_write), a.wake.type, a.provider, a.last_seen_at ?? '-', a.display_name]),
+    agents.map((a) => [a.id, a.kind, a.status === 'active' && a.paused_at ? 'paused' : a.status, yesNo(a.can_write), a.wake.type, a.provider, a.last_seen_at ?? '-', a.display_name]),
     '(no agents)'
   );
 }
@@ -256,9 +274,82 @@ export function formatWakes(wakes: WakeOutboxRow[]): string {
   );
 }
 
+const settingText = (v: unknown): string => (v === null ? '-' : typeof v === 'string' ? v : JSON.stringify(v));
+
+export function formatSettings(settings: SettingView[]): string {
+  return table(
+    ['KEY', 'VALUE', 'DEFAULT', 'UPDATED', 'BY'],
+    settings.map((s) => [s.key, settingText(s.value), settingText(s.default), s.updated_at ?? '-', s.updated_by ?? '-']),
+    '(no settings)'
+  );
+}
+
+export function formatSettingsChanges(changes: SettingsChange[]): string {
+  return table(
+    ['ID', 'TS', 'ACTOR', 'TARGET', 'FIELD', 'OLD', 'NEW'],
+    changes.map((c) => [String(c.id), c.ts, c.actor, `${c.target_type} ${c.target}`, c.field, settingText(c.old_value), settingText(c.new_value)]),
+    '(no changes)'
+  );
+}
+
+const rounded = (n: number | null): string => (n === null ? '-' : String(Math.round(n)));
+const sizeCells = (s: SizeStats): string[] => [rounded(s.total_bytes), rounded(s.avg_bytes), rounded(s.max_bytes)];
+const responseCells = (r: ResponseStats): string[] => [String(r.replies), rounded(r.avg_s), rounded(r.median_s), rounded(r.max_s), rounded(r.min_s)];
+const SIZE_HEADERS = ['BYTES', 'AVG_BYTES', 'MAX_BYTES'];
+
+export function formatStats(s: MessageStats): string {
+  const range = s.range.days === null ? 'All time' : `Last ${s.range.days} day${s.range.days === 1 ? '' : 's'} (UTC)`;
+  const responseHeaders = ['REPLIES', 'AVG_S', 'MEDIAN_S', 'MAX_S', 'MIN_S'];
+  return (
+    `${range}\n\n` +
+    table(
+      ['AGENT', 'SENT', ...SIZE_HEADERS, ...responseHeaders],
+      [
+        ['(all)', String(s.all.messages), ...sizeCells(s.all.size), ...responseCells(s.all.response)],
+        ...s.agents.map((a) => [a.agent_id, String(a.messages), ...sizeCells(a.size), ...responseCells(a.response)])
+      ]
+    ) +
+    `\nThreads: ${s.threads.length} of ${s.thread_count}, busiest first\n` +
+    table(
+      ['THREAD', 'KIND', 'MSGS', ...SIZE_HEADERS, 'SUBJECT'],
+      s.threads.map((t) => [t.thread_id, t.kind, String(t.messages), ...sizeCells(t.size), t.subject ?? '-']),
+      '(no threads)'
+    )
+  );
+}
+
+export function formatHealth(agents: AgentHealth[]): string {
+  return table(
+    ['ID', 'LEVEL', 'WAKE', 'UNREAD', 'WAITING', 'UNACKED', 'LAST_SEEN', 'LAST_WAKE', 'REASONS'],
+    agents.map((a) => [
+      a.agent_id,
+      a.level,
+      a.wake_type,
+      String(a.unread),
+      String(a.waiting),
+      String(a.unacked),
+      a.last_seen_at ?? '-',
+      a.last_wake_at ?? '-',
+      a.reasons.join(' ') || '-'
+    ]),
+    '(no agents)'
+  );
+}
+
+export function formatAdminThreads(result: ListThreadsResult): string {
+  let out = table(
+    ['ID', 'KIND', 'STATUS', 'MSGS', 'LAST_MESSAGE', 'PARTICIPANTS', 'SUBJECT'],
+    result.threads.map((t) => [t.id, t.kind, t.status, String(t.message_count), t.last_message_at, t.participants.join(','), t.subject ?? '-']),
+    '(no threads)'
+  );
+  if (result.next_cursor) out += `more: same command with --before ${clean(result.next_cursor)}\n`;
+  return out;
+}
+
 export function formatThreadView(t: ThreadView): string {
   return keyValues([
     ['thread', t.id],
+    ['kind', t.kind],
     ['subject', t.subject],
     ['status', t.status],
     ['participants', t.participants.join(', ')],

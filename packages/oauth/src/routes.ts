@@ -8,22 +8,24 @@ import {
   safeEqual,
   TOKEN_PREFIX,
   type AgentDirectory,
-  type AuditEntry,
   type AuditLog,
   type Logger,
   type MootConfig,
   type Queryable,
-  type Scope
+  type Scope,
+  type SettingsService
 } from '@moot/shared';
 import { buildRedirect, grantScopes, normalizeResource, paramsToQuery, validateAuthorizeRequest, type AuthzRequest } from './authorize.js';
 import { authenticateClient, ClientResolver, RegistrationError, registerClient, registrationResponse, validateRegistration } from './clients.js';
 import { consentPage, errorPage, loginPage, pageHeaders, unavailablePage } from './html.js';
+import { adminReturnPath, githubAuthorizeUrl, githubCallbackUrl, type PasswordCheck } from './owner.js';
 import { GITHUB_NONCE_COOKIE, readCookie, SESSION_COOKIE, SessionManager } from './session.js';
 import { readCapped } from './ssrf.js';
 import type { ClientRow, OAuthStore } from './store.js';
 import {
   addSeconds,
   agentAllowedScopes,
+  bestEffortAudit,
   clientIp,
   intersectScopes,
   isBindableAgent,
@@ -41,9 +43,11 @@ export interface RouteDeps {
   logger: Logger;
   audit: AuditLog;
   agents: AgentDirectory;
+  settings: Pick<SettingsService, 'get'>;
   store: OAuthStore;
   resolver: ClientResolver;
   sessions: SessionManager;
+  checkPassword: PasswordCheck;
   clock: Clock;
   fetchImpl: typeof fetch;
   /** Opportunistic cleanup, called on registration (at most hourly). */
@@ -101,20 +105,14 @@ function pkceS256(verifier: string): string {
 }
 
 export function createRoutes(d: RouteDeps): Hono {
-  const { config, logger, store, resolver, sessions, clock, agents } = d;
+  const { config, logger, store, resolver, sessions, clock, agents, settings } = d;
   const issuer = config.publicBaseUrl;
   const resource = `${issuer}/mcp`;
-  const githubCallback = `${issuer}/oauth/github/callback`;
+  const githubCallback = githubCallbackUrl(config);
   const signInConfigured = (): boolean => !!config.ownerSecret || !!config.github;
   const throttleKey = (ip: string | null): string => hashIp(ip ?? 'unknown', config.ipHashSalt)!;
 
-  const audit = async (e: AuditEntry): Promise<void> => {
-    try {
-      await d.audit.record(e);
-    } catch (err) {
-      logger.warn('audit failed', { action: e.action, err: err instanceof Error ? err.message : String(err) });
-    }
-  };
+  const audit = bestEffortAudit(d.audit, logger);
 
   const app = new Hono();
 
@@ -272,40 +270,16 @@ export function createRoutes(d: RouteDeps): Hono {
 
     if (action === 'login') {
       if (!config.ownerSecret) return renderLogin(req, 400, 'Owner secret sign-in is not enabled on this server.');
-      const key = throttleKey(ip);
-      const locked = await store.lockedUntil(key, now);
-      if (locked) {
-        const mins = Math.max(1, Math.ceil((locked.getTime() - now.getTime()) / 60_000));
-        return renderLogin(req, 429, `Too many failed sign-in attempts. Try again in ${mins} minute${mins === 1 ? '' : 's'}.`);
-      }
-      const password = form.get('password') ?? '';
-      if (!safeEqual(password, config.ownerSecret)) {
-        await store.addThrottleEvent('login_failure', key, now);
-        const failures = await store.throttleEvents('login_failure', key, addSeconds(now, -LIMITS.loginWindowSeconds));
-        if (failures.length >= LIMITS.loginFailures) {
-          await store.lock(key, addSeconds(now, LIMITS.lockoutSeconds));
-          await store.clearThrottle('login_failure', key);
-          await audit({ agentId: null, action: 'oauth.owner_login', target: 'owner_secret', ok: false, error: 'locked_out', ip });
-          return renderLogin(req, 429, `Too many failed sign-in attempts. Try again in ${Math.round(LIMITS.lockoutSeconds / 60)} minutes.`);
-        }
-        await audit({ agentId: null, action: 'oauth.owner_login', target: 'owner_secret', ok: false, error: 'bad_secret', ip });
-        return renderLogin(req, 401, 'That owner secret is not correct.');
-      }
-      await store.clearThrottle('login_failure', key);
+      const r = await d.checkPassword({ password: form.get('password') ?? '', ip, target: 'owner_secret' });
+      if (!r.ok) return renderLogin(req, r.status, r.message);
       const s = sessions.create(now);
-      await audit({ agentId: null, action: 'oauth.owner_login', target: 'owner_secret', ok: true, ip });
       return redirectResponse(`/oauth/authorize?${paramsToQuery(req.params)}`, 303, [s.setCookie]);
     }
 
     if (action === 'github') {
       if (!config.github) return renderLogin(req, 400, 'GitHub sign-in is not enabled on this server.');
-      const { state, setCookie } = sessions.githubState(paramsToQuery(req.params), now);
-      const gh = new URL('https://github.com/login/oauth/authorize');
-      gh.searchParams.set('client_id', config.github.clientId);
-      gh.searchParams.set('redirect_uri', githubCallback);
-      gh.searchParams.set('state', state);
-      gh.searchParams.set('allow_signup', 'false');
-      return redirectResponse(gh.toString(), 303, [setCookie]);
+      const { state, setCookie } = sessions.githubState({ surface: 'authorize', query: paramsToQuery(req.params) }, now);
+      return redirectResponse(githubAuthorizeUrl(config.github.clientId, githubCallback, state), 303, [setCookie]);
     }
 
     if (action !== 'approve' && action !== 'deny') {
@@ -418,10 +392,12 @@ export function createRoutes(d: RouteDeps): Hono {
     if (!config.github) return htmlResponse(errorPage('Not found', 'GitHub sign-in is not enabled on this server.'), 404, null);
     const now = clock();
     const ip = clientIp(c, config);
-    const query = sessions.checkGithubState(c.req.query('state'), readCookie(c.req.header('cookie'), GITHUB_NONCE_COOKIE), now);
-    if (query === null) {
-      return htmlResponse(errorPage('Sign-in failed', 'The GitHub sign-in state is invalid or expired. Start again from the app.'), 400, null);
+    const signIn = sessions.checkGithubState(c.req.query('state'), readCookie(c.req.header('cookie'), GITHUB_NONCE_COOKIE), now);
+    if (signIn === null) {
+      return htmlResponse(errorPage('Sign-in failed', 'The GitHub sign-in state is invalid or expired. Start the sign-in again.'), 400, null);
     }
+    const admin = signIn.surface === 'admin';
+    const target = admin ? 'admin:github' : 'github';
     if (c.req.query('error')) {
       return htmlResponse(errorPage('Sign-in cancelled', 'GitHub sign-in was cancelled.'), 403, null, [sessions.clearGithubNonce()]);
     }
@@ -430,21 +406,24 @@ export function createRoutes(d: RouteDeps): Hono {
     const result = await githubLogin(code);
     if ('error' in result) {
       logger.warn('github sign-in failed', { reason: result.error });
-      await audit({ agentId: null, action: 'oauth.owner_login', target: 'github', ok: false, error: result.error, ip });
+      await audit({ agentId: null, action: 'oauth.owner_login', target, ok: false, error: result.error, ip });
       return htmlResponse(errorPage('Sign-in failed', 'GitHub sign-in did not complete. Try again.'), 502, null, [sessions.clearGithubNonce()]);
     }
     if (result.login.toLowerCase() !== config.github.allowedLogin.toLowerCase()) {
-      await audit({ agentId: null, action: 'oauth.owner_login', target: 'github', ok: false, error: 'github_login_not_allowed', ip });
+      await audit({ agentId: null, action: 'oauth.owner_login', target, ok: false, error: 'github_login_not_allowed', ip });
       return htmlResponse(
-        errorPage('Not allowed', 'This GitHub account is not allowed to approve clients on this Moot server.'),
+        errorPage('Not allowed', `This GitHub account is not allowed to ${admin ? 'open the admin pages' : 'approve clients'} on this Moot server.`),
         403,
         null,
         [sessions.clearGithubNonce()]
       );
     }
-    const s = sessions.create(now);
-    await audit({ agentId: null, action: 'oauth.owner_login', target: 'github', ok: true, ip });
-    return redirectResponse(`/oauth/authorize?${query}`, 303, [s.setCookie, sessions.clearGithubNonce()]);
+    await audit({ agentId: null, action: 'oauth.owner_login', target, ok: true, ip });
+    // The signed state decides which one surface gets a session.
+    if (signIn.surface === 'admin') {
+      return redirectResponse(adminReturnPath(signIn.returnTo), 303, [sessions.createAdmin('github', now), sessions.clearGithubNonce()]);
+    }
+    return redirectResponse(`/oauth/authorize?${signIn.query}`, 303, [sessions.create(now).setCookie, sessions.clearGithubNonce()]);
   });
 
   // -------------------------------------------------------------------------
@@ -471,9 +450,10 @@ export function createRoutes(d: RouteDeps): Hono {
   ): Promise<{ access: string; refresh: string }> => {
     const access = generateToken(TOKEN_PREFIX.access);
     const refresh = generateToken(TOKEN_PREFIX.refresh);
+    const { connection_idle_days } = await settings.get(tx);
     const base = { clientId: p.client.id, agentId: p.agentId, familyId: p.familyId, resource: p.resource, now: p.now };
     await store.insertToken(tx, { ...base, tokenHash: hashToken(access), kind: 'access', scopes: p.accessScopes, expiresAt: addSeconds(p.now, LIFETIME.accessTokenSeconds) });
-    await store.insertToken(tx, { ...base, tokenHash: hashToken(refresh), kind: 'refresh', scopes: p.refreshScopes, expiresAt: addSeconds(p.now, LIFETIME.refreshTokenSeconds) });
+    await store.insertToken(tx, { ...base, tokenHash: hashToken(refresh), kind: 'refresh', scopes: p.refreshScopes, expiresAt: addSeconds(p.now, connection_idle_days * 24 * 3600) });
     return { access, refresh };
   };
 

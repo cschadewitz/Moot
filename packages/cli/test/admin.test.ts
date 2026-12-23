@@ -74,6 +74,31 @@ describe('admin agents', () => {
     expect(s.calls()).toEqual(['PATCH /admin/v1/agents/grok', 'PATCH /admin/v1/agents/grok', 'PATCH /admin/v1/agents/grok']);
   });
 
+  it('pause / resume and the broadcast switch', async () => {
+    s.on('PATCH', '/admin/v1/agents/grok', { body: adminAgent('grok', { paused_at: '2026-12-15T10:00:00.000Z', can_broadcast: false }) });
+    s.on('POST', '/admin/v1/agents', { status: 201, body: adminAgent('dot') });
+    const paused = await run(['admin', 'agents', 'pause', 'grok'], { env });
+    expect(last().body).toEqual({ paused: true });
+    expect(paused.stdout).toMatch(/paused_at:\s+2026-12-15T10:00:00.000Z/);
+    expect(paused.stdout).toMatch(/can_broadcast:\s+no/);
+    await run(['admin', 'agents', 'resume', 'grok'], { env });
+    expect(last().body).toEqual({ paused: false });
+    await run(['admin', 'agents', 'update', 'grok', '--no-broadcast'], { env });
+    expect(last().body).toEqual({ can_broadcast: false });
+    await run(['admin', 'agents', 'update', 'grok', '--broadcast'], { env });
+    expect(last().body).toEqual({ can_broadcast: true });
+    await run(['admin', 'agents', 'create', 'dot', '--name', 'Dot', '--provider', 'openai', '--no-broadcast'], { env });
+    expect(last().body).toEqual({ id: 'dot', display_name: 'Dot', provider: 'openai', kind: 'agent', can_broadcast: false });
+  });
+
+  it('list shows a paused agent as paused, and a disabled one as disabled', async () => {
+    const paused_at = '2026-12-15T10:00:00.000Z';
+    s.on('GET', '/admin/v1/agents', { body: { agents: [adminAgent('grok', { paused_at }), adminAgent('dot', { paused_at, status: 'disabled' })] } });
+    const r = await run(['admin', 'agents', 'list'], { env });
+    expect(r.stdout).toMatch(/grok\s+agent\s+paused/);
+    expect(r.stdout).toMatch(/dot\s+agent\s+disabled/);
+  });
+
   it('update: exits 1 with nothing to change or conflicting flags', async () => {
     expect((await run(['admin', 'agents', 'update', 'grok'], { env })).code).toBe(1);
     expect((await run(['admin', 'agents', 'update', 'grok', '--can-write', '--read-only'], { env })).code).toBe(1);
@@ -265,7 +290,120 @@ describe('admin ingest', () => {
   });
 });
 
+describe('admin settings', () => {
+  const settings = [
+    { key: 'paused', value: false, default: false, updated_at: null, updated_by: null },
+    { key: 'owner_agent_id', value: 'casey', default: null, updated_at: '2026-12-15T10:00:00.000Z', updated_by: 'owner:github' },
+    { key: 'max_hops', value: 8, default: 6, updated_at: '2026-12-15T10:00:00.000Z', updated_by: 'admin-token' }
+  ];
+
+  it('list shows values and defaults', async () => {
+    s.on('GET', '/admin/v1/settings', { body: { settings } });
+    const r = await run(['admin', 'settings', 'list'], { env });
+    expect(r.code).toBe(0);
+    expect(r.stdout).toMatch(/paused\s+false\s+false\s+-\s+-/);
+    expect(r.stdout).toMatch(/owner_agent_id\s+casey\s+-\s/);
+    expect(r.stdout).toMatch(/max_hops\s+8\s+6\s.*admin-token/);
+  });
+
+  it('set sends a typed value and prints that setting; reset sends null', async () => {
+    s.on('PATCH', '/admin/v1/settings', { body: { settings } });
+    const r = await run(['admin', 'settings', 'set', 'max_hops', '8'], { env });
+    expect(last().body).toEqual({ max_hops: 8 });
+    expect(r.stdout).toContain('max_hops');
+    expect(r.stdout).not.toContain('owner_agent_id');
+    await run(['admin', 'settings', 'set', 'paused', 'true'], { env });
+    expect(last().body).toEqual({ paused: true });
+    await run(['admin', 'settings', 'set', 'owner_agent_id', 'casey'], { env });
+    expect(last().body).toEqual({ owner_agent_id: 'casey' });
+    await run(['admin', 'settings', 'set', 'owner_agent_id', 'true'], { env });
+    expect(last().body).toEqual({ owner_agent_id: 'true' });
+    await run(['admin', 'settings', 'reset', 'paused', 'max_hops'], { env });
+    expect(last().body).toEqual({ paused: null, max_hops: null });
+    expect((await run(['admin', 'settings', 'set', 'max_hops'], { env })).code).toBe(1);
+    expect((await run(['admin', 'settings', 'reset'], { env })).code).toBe(1);
+    expect(s.requests).toHaveLength(5);
+  });
+
+  it('a value the server refuses exits 2', async () => {
+    s.on('PATCH', '/admin/v1/settings', { status: 400, body: { error: { code: 'invalid_request', message: 'max_hops must be from 1 to 100' } } });
+    const r = await run(['admin', 'settings', 'set', 'max_hops', '1000'], { env });
+    expect(r.code).toBe(2);
+    expect(r.stderr).toContain('max_hops must be from 1 to 100');
+  });
+
+  it('changes maps filters to the query', async () => {
+    const row = { id: 4, ts: '2026-12-15T10:00:00.000Z', actor: 'admin-token', target_type: 'agent', target: 'grok', field: 'display_name', old_value: 'Grok', new_value: 'Grok\u001b[2J' };
+    s.on('GET', '/admin/v1/settings/changes', { body: { changes: [row] } });
+    const r = await run(['admin', 'settings', 'changes', '--agent', 'grok', '--limit', '5', '--before-id', '9'], { env });
+    expect(last().query).toEqual({ target_type: 'agent', target: 'grok', limit: '5', before_id: '9' });
+    expect(r.stdout).toMatch(/4\s+\S+\s+admin-token\s+agent grok\s+display_name\s+Grok\s+Grok/);
+    expect(r.stdout).not.toContain('\u001b');
+    await run(['admin', 'settings', 'changes', '--key', 'max_hops'], { env });
+    expect(last().query).toEqual({ target_type: 'setting', target: 'max_hops' });
+    expect((await run(['admin', 'settings', 'changes', '--key', 'max_hops', '--agent', 'grok'], { env })).code).toBe(1);
+  });
+});
+
+describe('admin stats and health', () => {
+  it('stats prints totals, agents and threads', async () => {
+    const size = { measured: 2, total_bytes: 300, avg_bytes: 150.4, max_bytes: 200 };
+    const response = { replies: 1, avg_s: 61.6, median_s: 60, max_s: 90, min_s: 30 };
+    const none = { replies: 0, avg_s: null, median_s: null, max_s: null, min_s: null };
+    s.on('GET', '/admin/v1/stats', {
+      body: {
+        range: { from: '2026-12-09T00:00:00.000Z', to: '2026-12-15T10:00:00.000Z', days: 7 },
+        all: { messages: 2, size, response },
+        agents: [{ agent_id: 'casey', display_name: 'Casey', kind: 'human', messages: 2, size, response: none }],
+        threads: [{ thread_id: 'thr_1', subject: 'Weekly sync', kind: 'group', messages: 2, size }],
+        thread_count: 60,
+        daily: []
+      }
+    });
+    const r = await run(['admin', 'stats', '--days', '7'], { env });
+    expect(r.code).toBe(0);
+    expect(last().query).toEqual({ days: '7' });
+    expect(r.stdout).toContain('Last 7 days');
+    expect(r.stdout).toMatch(/\(all\)\s+2\s+300\s+150\s+200\s+1\s+62\s+60\s+90\s+30/);
+    expect(r.stdout).toMatch(/casey\s+2\s+300\s+150\s+200\s+0\s+-\s+-\s+-\s+-/);
+    expect(r.stdout).toContain('Threads: 1 of 60');
+    expect(r.stdout).toMatch(/thr_1\s+group\s+2\s+300\s+150\s+200\s+Weekly sync/);
+    await run(['admin', 'stats', '--days', 'all'], { env });
+    expect(last().query).toEqual({ days: 'all' });
+    await run(['admin', 'stats'], { env });
+    expect(last().query).toEqual({});
+    expect((await run(['admin', 'stats', '--days', '0'], { env })).code).toBe(1);
+  });
+
+  it('health prints the level and the reasons', async () => {
+    s.on('GET', '/admin/v1/health/agents', {
+      body: {
+        agents: [
+          {
+            agent_id: 'grok', display_name: 'Grok', kind: 'agent', status: 'active', paused: false, wake_type: 'webhook', last_seen_at: null,
+            unread: 3, unacked: 0, waiting: 1, oldest_waiting_at: null, last_wake_at: null, wakes_pending: 0, wakes_retrying: 1, wakes_dead: 0,
+            last_wake_error: 'HTTP 500', level: 'warning', reasons: ['A wake is being retried.', 'Never seen.']
+          }
+        ]
+      }
+    });
+    const r = await run(['admin', 'health'], { env });
+    expect(r.code).toBe(0);
+    expect(r.stdout).toMatch(/grok\s+warning\s+webhook\s+3\s+1\s+0\s+-\s+-\s+A wake is being retried. Never seen./);
+  });
+});
+
 describe('admin audit, wakes, thread, purge', () => {
+  it('threads list maps filters to the query', async () => {
+    s.on('GET', '/admin/v1/threads', { body: { threads: [thread('thr_1', { kind: 'group' })], next_cursor: 'abc' } });
+    const r = await run(['admin', 'threads', 'list', '--status', 'open', '--kind', 'group', '--agent', 'grok', '--limit', '5', '--before', 'xyz'], { env });
+    expect(r.code).toBe(0);
+    expect(last().query).toEqual({ status: 'open', kind: 'group', agent_id: 'grok', limit: '5', before: 'xyz' });
+    expect(r.stdout).toMatch(/thr_1\s+group\s+open\s+3\s+\S+\s+casey,grok\s+Weekly sync/);
+    expect(r.stdout).toContain('--before abc');
+    expect((await run(['admin', 'threads', 'list', '--kind', 'secret'], { env })).code).toBe(1);
+  });
+
   it('audit maps filters to the query', async () => {
     s.on('GET', '/admin/v1/audit', {
       body: { entries: [{ id: 9, ts: '2026-12-15T10:00:00.000Z', agent_id: 'grok', action: 'messages.post', target: 'msg_1', ok: true, error: null, channel: 'rest' }] }

@@ -40,7 +40,9 @@ de-duplication table for provider delivery ids (Slack `event_id`, GitHub `X-GitH
 **Response codes (all kinds).** Accepted, or a duplicate → 200 `{ok:true}`. A final rejection by the mailbox (empty
 after stripping, `secret_detected`, `thread_closed`, `unknown_agent`, ...) → 200 `{ok:false}`, so providers do not
 retry. `rate_limited` → 429 with `Retry-After` for email and GitHub, 200 `{ok:false}` for Slack. Other transient
-failures → 503. Body over the size limit (1 MiB; 10 MiB for SendGrid) → 413. Bad or missing signature, stale
+failures → 503, and so does `agent_paused`: the item is not kept by Moot and not marked as seen, so it is posted if the
+provider sends it again after the agent is resumed (mail servers and Slack retry for a while; a GitHub delivery can be
+redelivered by hand). Body over the size limit (1 MiB; 10 MiB for SendGrid) → 413. Bad or missing signature, stale
 timestamp, bad Basic auth → 401. Wrong sender, failed SPF/DKIM, wrong recipient, repository or login → 403 (Slack: wrong channel or user →
 200 `{ok:false}`). Malformed → 400. Unknown or disabled source → 404.
 

@@ -33,7 +33,7 @@ notify_agent = "grok"
 # Secrets are generated when left out. Set encryption_key when another deployment already uses this database.
 # encryption_key = "base64 of 32 bytes"
 
-# Optional GitHub sign-in on the OAuth authorize page (all three or none)
+# Optional GitHub sign-in for the owner, on the admin pages and the OAuth authorize page (all three or none)
 # github_client_id     = "Iv1.0123456789abcdef"
 # github_client_secret = "..."
 # owner_github_login   = "casey"

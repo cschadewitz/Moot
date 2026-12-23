@@ -90,7 +90,9 @@ export const LOCK = {
   /** Per-sender post serialization: (LOCK.sender, hashtext(agent_id)). */
   sender: 72741,
   /** Global message insert serialization so commit order equals seq order: (LOCK.seq, 0). */
-  seq: 72742
+  seq: 72742,
+  /** Settings against the writes that depend on them: (LOCK.settings, 0). Shared by writes, exclusive for a change. */
+  settings: 72743
 } as const;
 
 export async function lockSender(tx: Queryable, agentId: string): Promise<void> {
@@ -99,6 +101,19 @@ export async function lockSender(tx: Queryable, agentId: string): Promise<void> 
 
 export async function lockSeq(tx: Queryable): Promise<void> {
   await tx.query('SELECT pg_advisory_xact_lock($1::int, 0)', [LOCK.seq]);
+}
+
+/**
+ * Keeps settings as they are until the transaction ends. Anything that stores a decision based on a setting takes it,
+ * then reads the setting. Order of locks: sender, settings, agent row, thread row, seq.
+ */
+export async function holdSettings(tx: Queryable): Promise<void> {
+  await tx.query('SELECT pg_advisory_xact_lock_shared($1::int, 0)', [LOCK.settings]);
+}
+
+/** For a change of settings: waits for the writes in progress, and holds back new ones until it commits. */
+export async function lockSettings(tx: Queryable): Promise<void> {
+  await tx.query('SELECT pg_advisory_xact_lock($1::int, 0)', [LOCK.settings]);
 }
 
 export function errorCode(err: unknown): string {

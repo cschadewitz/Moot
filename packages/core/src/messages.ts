@@ -3,6 +3,7 @@ import {
   INTENTS,
   LIMITS,
   MootError,
+  THREAD_KINDS,
   type AckInput,
   type AckResult,
   type AgentView,
@@ -18,9 +19,11 @@ import {
   type MessageSource,
   type MessageView,
   type MootConfig,
+  type MootSettings,
   type Notifier,
   type PostMessageInput,
   type PostMessageResult,
+  type Queryable,
   type PublicWake,
   type ReadMessagesInput,
   type ReadMessagesResult,
@@ -34,9 +37,11 @@ import {
   type WakeType
 } from '@moot/shared';
 import { loadAgentRow, SYSTEM_AGENT_ID, type AgentRow } from './agents.js';
+import { admitWrite, isPaused, requireMayWrite } from './pause.js';
+import { activeAgents, changeMembers, checkGroupSize, parseMemberChange, resolveAudience, unknownAgents, type Audience } from './groups.js';
 import { scanForSecrets } from './secret-scan.js';
 import { insertMessage, insertThread } from './store.js';
-import { THREAD_VIEW_COLUMNS, toThreadView, type ThreadViewRow } from './threads.js';
+import { THREAD_VIEW_COLUMNS, toThreadView, VISIBLE_MESSAGE, type ThreadViewRow } from './threads.js';
 import { WaitHub } from './wait-hub.js';
 import {
   asInput,
@@ -51,6 +56,15 @@ import {
   optString,
   utf8Bytes
 } from './util.js';
+
+/** The mailbox as the rest of core sees it. */
+export interface CoreMessages extends MessageService {
+  /**
+   * postMessage, with `join` run in the same transaction just before the thread is looked at: a rejected post
+   * leaves nothing of it behind. Not run for a retry of a message already posted.
+   */
+  postJoining(ctx: RequestContext, input: PostMessageInput, join: (tx: Queryable) => Promise<void>): Promise<PostMessageResult>;
+}
 
 export interface MessageServiceDeps {
   db: Db;
@@ -96,7 +110,7 @@ function toAgentView(row: AgentRow, allPaused: boolean): AgentView {
     kind: row.kind,
     can_write: row.can_write,
     can_broadcast: row.can_broadcast,
-    paused: row.paused_at !== null || (allPaused && row.kind !== 'human' && row.id !== SYSTEM_AGENT_ID),
+    paused: isPaused(row, allPaused),
     wake: PUBLIC_WAKE[row.wake_type],
     latency_hint: latencyHint(row)
   };
@@ -134,8 +148,9 @@ function sourceFor(kind: AgentRow['kind'], channel: Channel): MessageSource {
 }
 
 interface ParsedPost {
-  to: string[];
+  to?: string[];
   threadId?: string;
+  threadKind?: ThreadKind;
   subject?: string;
   body: string;
   intent?: Intent;
@@ -155,14 +170,20 @@ function parseRecipients(v: unknown): string[] {
   return ids;
 }
 
-function parsePost(raw: unknown): ParsedPost {
+function parsePost(raw: unknown, maxSubjectChars: number, cutSubject: boolean): ParsedPost {
   const o = asInput(raw);
-  const to = parseRecipients(o.to);
+  const to = o.to === undefined || o.to === null ? undefined : parseRecipients(o.to);
   if (typeof o.body !== 'string') throw invalid('body is required and must be a string');
   if (o.body.trim().length === 0) throw invalid('body must not be empty');
   if (o.body.includes('\u0000')) throw invalid('body must not contain NUL characters');
-  const p: ParsedPost = { to, body: o.body };
-  const subject = optString(o.subject, 'subject', LIMITS.maxSubjectChars);
+  const p: ParsedPost = { body: o.body };
+  if (to !== undefined) p.to = to;
+  if (o.thread_kind !== undefined && o.thread_kind !== null) {
+    if (!(THREAD_KINDS as readonly unknown[]).includes(o.thread_kind)) throw invalid(`thread_kind must be one of ${THREAD_KINDS.join(', ')}`);
+    p.threadKind = o.thread_kind as ThreadKind;
+  }
+  const given = optString(o.subject, 'subject', cutSubject ? Number.MAX_SAFE_INTEGER : maxSubjectChars);
+  const subject = cutSubject && given !== undefined ? Array.from(given).slice(0, maxSubjectChars).join('') : given;
   if (subject !== undefined && subject.trim().length > 0) p.subject = subject;
   const threadId = optString(o.thread_id, 'thread_id', 64);
   if (threadId !== undefined) p.threadId = threadId;
@@ -186,12 +207,14 @@ interface ReadFilter {
   since?: number;
   unreadOnly: boolean;
   threadId?: string;
+  /** Everything in the thread the caller may see, not only its deliveries. */
+  history?: boolean;
   limit: number;
 }
 
 interface ReadRow {
   seq: number;
-  acked_at: Date | null;
+  acked: boolean;
   id: string;
   thread_id: string;
   from_agent: string;
@@ -223,12 +246,19 @@ export function toMessageView(r: ReadRow): MessageView {
     thread_kind: r.thread_kind,
     mentions: r.mentions,
     expects_reply: r.expects_reply,
-    acked: r.acked_at !== null
+    acked: r.acked
   };
   if (r.subject !== null) v.subject = r.subject;
   if (r.intent !== null) v.intent = r.intent;
   if (r.in_reply_to !== null) v.in_reply_to = r.in_reply_to;
   return v;
+}
+
+interface ParentRow {
+  thread_id: string;
+  from_agent: string;
+  seq: number;
+  hop: number;
 }
 
 type PostOutcome =
@@ -237,11 +267,11 @@ type PostOutcome =
 
 const CURSOR_TS_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/;
 
-function encodeCursor(ts: string, id: string): string {
+export function encodeCursor(ts: string, id: string): string {
   return Buffer.from(`${ts}|${id}`, 'utf8').toString('base64url');
 }
 
-function decodeCursor(cursor: string): { ts: string; id: string } {
+export function decodeCursor(cursor: string): { ts: string; id: string } {
   const bad = (): MootError => invalid('before is not a valid cursor');
   if (!/^[A-Za-z0-9_-]{1,200}$/.test(cursor)) throw bad();
   const text = Buffer.from(cursor, 'base64url').toString('utf8');
@@ -253,7 +283,7 @@ function decodeCursor(cursor: string): { ts: string; id: string } {
   return { ts, id };
 }
 
-export function createMessageService(deps: MessageServiceDeps): MessageService {
+export function createMessageService(deps: MessageServiceDeps): CoreMessages {
   const { db, logger, audit, notifier } = deps;
   const hub = new WaitHub(db, logger);
   const pollMs = deps.pollIntervalMs ?? 1000;
@@ -298,19 +328,41 @@ export function createMessageService(deps: MessageServiceDeps): MessageService {
   // read helpers
   // -------------------------------------------------------------------------
 
+  async function requireParticipant(agentId: string, threadId: string): Promise<void> {
+    const r = await db.query<{ member: boolean }>(
+      `SELECT EXISTS (SELECT 1 FROM thread_participants p WHERE p.thread_id = t.id AND p.agent_id = $2) AS member
+         FROM threads t WHERE t.id = $1`,
+      [threadId, agentId]
+    );
+    const row = r.rows[0];
+    if (!row) throw new MootError('not_found', 'Thread not found');
+    if (!row.member) throw new MootError('not_participant', 'You are not a participant in this thread');
+  }
+
   async function readInternal(agentId: string, f: ReadFilter): Promise<ReadMessagesResult> {
+    if (f.history) await requireParticipant(agentId, f.threadId!);
+    // History starts from the messages: the caller's own and, in a group, those from before it joined have no
+    // delivery row. Membership is part of the query too, so a member removed meanwhile reads nothing.
+    const from = f.history
+      ? `messages m
+         JOIN thread_participants p ON p.thread_id = m.thread_id AND p.agent_id = $1
+         LEFT JOIN deliveries d ON d.message_id = m.id AND d.agent_id = $1`
+      : `deliveries d
+         JOIN messages m ON m.id = d.message_id`;
+    const mine = f.history ? `(t.kind = 'group' OR m.from_agent = $1 OR d.agent_id IS NOT NULL)` : 'd.agent_id = $1';
+    const src = f.history ? 'm' : 'd';
     const r = await db.query<ReadRow>(
-      `SELECT d.seq, d.acked_at, m.id, m.thread_id, m.from_agent, m.body, m.intent, m.in_reply_to, m.hop,
-              m.created_at, m.source, m.mentions, d.expects_reply, t.subject, t.kind AS thread_kind,
+      `SELECT m.seq, (d.agent_id IS NULL OR d.acked_at IS NOT NULL) AS acked,
+              COALESCE(d.expects_reply, false) AS expects_reply, m.id, m.thread_id, m.from_agent, m.body, m.intent,
+              m.in_reply_to, m.hop, m.created_at, m.source, m.mentions, t.subject, t.kind AS thread_kind,
               ARRAY(SELECT d2.agent_id FROM deliveries d2 WHERE d2.message_id = m.id ORDER BY d2.agent_id) AS recipients
-         FROM deliveries d
-         JOIN messages m ON m.id = d.message_id
-         JOIN threads t ON t.id = d.thread_id
-        WHERE d.agent_id = $1
-          AND ($2::bigint IS NULL OR d.seq > $2::bigint)
+         FROM ${from}
+         JOIN threads t ON t.id = m.thread_id
+        WHERE ${mine}
+          AND ($2::bigint IS NULL OR ${src}.seq > $2::bigint)
           AND ($3::boolean = false OR d.acked_at IS NULL)
-          AND ($4::text IS NULL OR d.thread_id = $4::text)
-        ORDER BY d.seq ASC
+          AND ($4::text IS NULL OR ${src}.thread_id = $4::text)
+        ORDER BY ${src}.seq ASC
         LIMIT $5`,
       [agentId, f.since ?? null, f.unreadOnly, f.threadId ?? null, f.limit + 1]
     );
@@ -355,16 +407,21 @@ export function createMessageService(deps: MessageServiceDeps): MessageService {
     return r.rowCount > 0;
   }
 
-  function parseRead(raw: unknown): ReadFilter {
+  function parseRead(raw: unknown, s: MootSettings): ReadFilter {
     const o = asInput(raw);
     const f: ReadFilter = {
       unreadOnly: optBool(o.unread_only, 'unread_only') ?? true,
-      limit: optClampedInt(o.limit, 'limit', 1, LIMITS.readMaxLimit) ?? LIMITS.readDefaultLimit
+      limit: optClampedInt(o.limit, 'limit', 1, s.read_max_limit) ?? s.read_default_limit
     };
     const since = optInt(o.since_seq, 'since_seq', 0);
     if (since !== undefined) f.since = since;
     const threadId = optString(o.thread_id, 'thread_id', 64);
     if (threadId !== undefined) f.threadId = threadId;
+    if (optBool(o.history, 'history')) {
+      if (threadId === undefined) throw invalid('history needs a thread_id');
+      f.history = true;
+      f.unreadOnly = false;
+    }
     return f;
   }
 
@@ -372,28 +429,90 @@ export function createMessageService(deps: MessageServiceDeps): MessageService {
   // post
   // -------------------------------------------------------------------------
 
-  async function post(ctx: RequestContext, raw: PostMessageInput, setTarget: (t: string | null) => void): Promise<PostMessageResult> {
+  async function threadKindOf(p: ParsedPost): Promise<ThreadKind | null> {
+    const r = await db.query<{ kind: ThreadKind }>(
+      'SELECT kind FROM threads WHERE id = COALESCE($1::text, (SELECT thread_id FROM messages WHERE id = $2::text))',
+      [p.threadId ?? null, p.inReplyTo ?? null]
+    );
+    return r.rows[0]?.kind ?? null;
+  }
+
+  /** The result of the message this sender already posted with the same idempotency_key, if any. */
+  async function replay(q: Queryable, sender: string, p: ParsedPost): Promise<PostMessageResult | null> {
+    if (p.idempotencyKey === undefined) return null;
+    const ex = await q.query<{ id: string; thread_id: string; seq: number; hop: number; mentions: string[]; kind: ThreadKind }>(
+      `SELECT m.id, m.thread_id, m.seq, m.hop, m.mentions, t.kind
+         FROM messages m JOIN threads t ON t.id = m.thread_id
+        WHERE m.from_agent = $1 AND m.idempotency_key = $2`,
+      [sender, p.idempotencyKey]
+    );
+    const orig = ex.rows[0];
+    if (!orig) return null;
+    const rec = await q.query<{ agent_id: string }>('SELECT agent_id FROM deliveries WHERE message_id = $1', [orig.id]);
+    const set = new Set(rec.rows.map((r) => r.agent_id));
+    const ordered = orig.kind === 'direct' ? (p.to ?? []).filter((id) => set.has(id)) : [];
+    const rest = [...set].filter((id) => !ordered.includes(id)).sort();
+    return {
+      message_id: orig.id,
+      thread_id: orig.thread_id,
+      seq: Number(orig.seq),
+      hop: orig.hop,
+      delivered_to: [...ordered, ...rest],
+      thread_kind: orig.kind,
+      mentioned: orig.mentions
+    };
+  }
+
+  async function post(
+    ctx: RequestContext,
+    raw: PostMessageInput,
+    setTarget: (t: string | null) => void,
+    join?: (tx: Queryable) => Promise<void>
+  ): Promise<PostMessageResult> {
     requireWrite(ctx);
-    const p = parsePost(raw);
+    const sender = await loadAgentRow(db, ctx.principal.agentId);
+    let settings = await deps.settings.get();
+    // Before any check on the message, so a paused agent gets this answer whatever it sends (retries included).
+    // Checked again in the transaction.
+    requireMayWrite(sender, settings.paused);
+
+    // The sender of an email or an issue does not know the limit: cut its subject instead of losing the message.
+    const p = parsePost(raw, settings.max_subject_chars, ctx.channel === 'email' || ctx.channel === 'slack' || ctx.channel === 'github');
     if (p.threadId) setTarget(p.threadId);
 
-    const sender = await loadAgentRow(db, ctx.principal.agentId);
-    if (!sender || sender.status !== 'active') throw new MootError('forbidden', 'This agent is disabled');
+    // A retry gets the first answer even if a recipient has been disabled or has left since. Checked again under
+    // the sender lock below, for retries that overlap.
+    const earlier = await replay(db, sender.id, p);
+    if (earlier) return earlier;
 
-    // 2. recipients
-    if (p.to.length > sender.max_recipients) {
-      throw new MootError('too_many_recipients', `At most ${sender.max_recipients} recipients per message`, {
-        details: { max: sender.max_recipients }
-      });
+    // The kind never changes, so it can be read before the thread is locked. Kept null for an unknown thread:
+    // the transaction answers not_found.
+    const newThread = p.threadId === undefined && p.inReplyTo === undefined;
+    const existingKind = newThread ? null : await threadKindOf(p);
+    if (p.threadKind !== undefined && existingKind !== null && p.threadKind !== existingKind) {
+      throw invalid(`thread_kind does not match: this is a ${existingKind} thread`);
     }
-    if (p.to.includes(SYSTEM_AGENT_ID)) throw invalid('The moot system agent cannot receive messages');
-    const recipients = p.to.filter((id) => id !== sender.id);
-    if (recipients.length === 0) throw invalid('to must name at least one agent other than yourself');
-    const known = await db.query<{ id: string }>(`SELECT id FROM agents WHERE id = ANY($1::text[]) AND status = 'active'`, [recipients]);
-    const knownSet = new Set(known.rows.map((r) => r.id));
-    const unknown = recipients.filter((id) => !knownSet.has(id));
-    if (unknown.length > 0) {
-      throw new MootError('unknown_agent', `Unknown or disabled agent(s): ${unknown.join(', ')}`, { details: { unknown } });
+    const kind: ThreadKind = existingKind ?? p.threadKind ?? 'direct';
+
+    // 2. recipients: named by the sender in a direct thread and a new group, otherwise worked out in the transaction
+    if (p.to?.includes(SYSTEM_AGENT_ID)) throw invalid('The moot system agent cannot receive messages');
+    let named: string[] = [];
+    if (kind === 'direct' || (kind === 'group' && newThread)) {
+      if (p.to === undefined) {
+        if (!newThread && existingKind === null) throw new MootError('not_found', 'Thread not found');
+        throw invalid('to is required: an agent id or an array of agent ids');
+      }
+      if (p.to.length > sender.max_recipients) {
+        throw new MootError('too_many_recipients', `At most ${sender.max_recipients} recipients per message`, {
+          details: { max: sender.max_recipients }
+        });
+      }
+      named = p.to.filter((id) => id !== sender.id);
+      if (named.length === 0) throw invalid('to must name at least one agent other than yourself');
+      const known = await activeAgents(db, named);
+      const unknown = named.filter((id) => !known.has(id));
+      if (unknown.length > 0) throw unknownAgents(unknown);
+      if (kind === 'group') checkGroupSize(named.length + 1);
     }
 
     // 3. body size
@@ -413,33 +532,21 @@ export function createMessageService(deps: MessageServiceDeps): MessageService {
     }
 
     const isHuman = sender.kind === 'human';
-    const settings = await deps.settings.get();
     const outcome = await db.transaction<PostOutcome>(async (tx) => {
       // Serializes this sender's posts: idempotency and the hourly count are race-free.
       await lockSender(tx, sender.id);
+      // What was read above may have changed while waiting.
+      const admitted = await admitWrite(tx, sender.id, deps.settings);
+      const { agent } = admitted;
+      settings = admitted.settings;
 
       // 5. idempotency
-      if (p.idempotencyKey !== undefined) {
-        const ex = await tx.query<{ id: string; thread_id: string; seq: number; hop: number }>(
-          'SELECT id, thread_id, seq, hop FROM messages WHERE from_agent = $1 AND idempotency_key = $2',
-          [sender.id, p.idempotencyKey]
-        );
-        const orig = ex.rows[0];
-        if (orig) {
-          const rec = await tx.query<{ agent_id: string }>('SELECT agent_id FROM deliveries WHERE message_id = $1', [orig.id]);
-          const set = new Set(rec.rows.map((r) => r.agent_id));
-          const ordered = recipients.filter((id) => set.has(id));
-          const rest = [...set].filter((id) => !ordered.includes(id)).sort();
-          return {
-            type: 'ok',
-            result: { message_id: orig.id, thread_id: orig.thread_id, seq: Number(orig.seq), hop: orig.hop, delivered_to: [...ordered, ...rest], thread_kind: 'direct', mentioned: [] }
-          };
-        }
-      }
+      const earlier = await replay(tx, sender.id, p);
+      if (earlier) return { type: 'ok', result: earlier };
 
       // 6. hourly rate limit (agents only; human and service kinds are exempt)
       if (sender.kind === 'agent') {
-        const limit = sender.posts_per_hour;
+        const limit = agent.posts_per_hour;
         const c = await tx.query<{ n: number }>(
           `SELECT count(*)::int AS n FROM messages WHERE from_agent = $1 AND created_at > now() - interval '1 hour'`,
           [sender.id]
@@ -463,22 +570,23 @@ export function createMessageService(deps: MessageServiceDeps): MessageService {
       }
 
       // 7. thread
+      await join?.(tx);
       let threadId = p.threadId;
-      let parent: { id: string; thread_id: string; hop: number } | null = null;
+      let parent: ParentRow | null = null;
       if (p.inReplyTo !== undefined && threadId === undefined) {
-        const pr = await tx.query<{ id: string; thread_id: string; hop: number }>('SELECT id, thread_id, hop FROM messages WHERE id = $1', [
-          p.inReplyTo
-        ]);
+        const pr = await tx.query<ParentRow>('SELECT thread_id, from_agent, seq, hop FROM messages WHERE id = $1', [p.inReplyTo]);
         parent = pr.rows[0] ?? null;
         if (!parent) throw new MootError('not_found', 'in_reply_to does not name a known message');
         threadId = parent.thread_id;
         setTarget(threadId);
       }
 
+      const addressing = { kind, sender: agent, body: p.body, to: p.to, named };
+      let audience: Audience;
       let hop = 0;
       if (threadId !== undefined) {
-        const th = await tx.query<{ id: string; status: string; max_hops: number }>(
-          'SELECT id, status, max_hops FROM threads WHERE id = $1 FOR UPDATE',
+        const th = await tx.query<{ id: string; status: string; max_hops: number; created_by: string; limits_reset_seq: number }>(
+          'SELECT id, status, max_hops, created_by, limits_reset_seq FROM threads WHERE id = $1 FOR UPDATE',
           [threadId]
         );
         const thread = th.rows[0];
@@ -486,13 +594,15 @@ export function createMessageService(deps: MessageServiceDeps): MessageService {
         const part = await tx.query('SELECT 1 FROM thread_participants WHERE thread_id = $1 AND agent_id = $2', [threadId, sender.id]);
         if (part.rowCount === 0) throw new MootError('not_participant', 'You are not a participant in this thread');
         if (p.inReplyTo !== undefined && !parent) {
-          const pr = await tx.query<{ id: string; thread_id: string; hop: number }>(
-            'SELECT id, thread_id, hop FROM messages WHERE id = $1 AND thread_id = $2',
+          const pr = await tx.query<ParentRow>(
+            'SELECT thread_id, from_agent, seq, hop FROM messages WHERE id = $1 AND thread_id = $2',
             [p.inReplyTo, threadId]
           );
           parent = pr.rows[0] ?? null;
           if (!parent) throw invalid('in_reply_to must name a message in this thread');
         }
+
+        audience = await resolveAudience(tx, { ...addressing, thread });
 
         // 8. hop
         if (isHuman) {
@@ -504,16 +614,17 @@ export function createMessageService(deps: MessageServiceDeps): MessageService {
           if (thread.status === 'closed') {
             throw new MootError('thread_closed', 'This thread is closed. A human must post in it to reopen it.');
           }
+          const resetSeq = Number(thread.limits_reset_seq);
           let base: number;
-          if (parent) {
-            base = parent.hop;
+          if (parent && parent.from_agent !== SYSTEM_AGENT_ID) {
+            base = Number(parent.seq) > resetSeq ? parent.hop : 0;
           } else {
-            // Highest hop since the last human post (a human post resets the hop count).
+            // Highest hop since the last human post or reopen by the owner (both reset the hop count).
             const mh = await tx.query<{ max_hop: number }>(
               `SELECT COALESCE(max(hop), 0)::int AS max_hop FROM messages
-                WHERE thread_id = $1
+                WHERE thread_id = $1 AND seq > $2
                   AND seq >= COALESCE((SELECT max(seq) FROM messages WHERE thread_id = $1 AND source = 'human'), 0)`,
-              [threadId]
+              [threadId, resetSeq]
             );
             base = Number(mh.rows[0]?.max_hop ?? 0);
           }
@@ -525,21 +636,24 @@ export function createMessageService(deps: MessageServiceDeps): MessageService {
 
           // 9. thread volume
           const vc = await tx.query<{ n: number }>(
-            `SELECT count(*)::int AS n FROM messages WHERE thread_id = $1 AND created_at > now() - interval '24 hours'`,
-            [threadId]
+            `SELECT count(*)::int AS n FROM messages
+              WHERE thread_id = $1 AND created_at > now() - interval '24 hours' AND seq > $2 AND from_agent <> $3`,
+            [threadId, resetSeq, SYSTEM_AGENT_ID]
           );
           const count = Number(vc.rows[0]?.n ?? 0);
-          if (count >= LIMITS.threadMessagesPer24h) {
+          if (count >= settings.thread_messages_per_24h) {
             await tx.query(`UPDATE threads SET status = 'closed', closed_reason = 'thread_limit' WHERE id = $1`, [threadId]);
             return { type: 'closed', code: 'thread_limit_reached', threadId, maxHops: thread.max_hops, count };
           }
         }
       } else {
+        audience = await resolveAudience(tx, { ...addressing, thread: null });
         threadId = await insertThread(tx, {
+          kind,
           subject: p.subject ?? null,
           createdBy: sender.id,
           maxHops: settings.max_hops,
-          participants: [sender.id, ...recipients]
+          participants: [sender.id, ...audience.recipients]
         });
       }
 
@@ -554,12 +668,20 @@ export function createMessageService(deps: MessageServiceDeps): MessageService {
         hop,
         source: sourceFor(sender.kind, ctx.channel),
         idempotencyKey: p.idempotencyKey ?? null,
-        recipients
+        ...audience
       });
       if (!inserted) throw new MootError('conflict', 'A message with this idempotency_key is being posted; retry');
       return {
         type: 'ok',
-        result: { message_id: inserted.id, thread_id: threadId, seq: inserted.seq, hop, delivered_to: recipients, thread_kind: 'direct', mentioned: [] }
+        result: {
+          message_id: inserted.id,
+          thread_id: threadId,
+          seq: inserted.seq,
+          hop,
+          delivered_to: audience.recipients,
+          thread_kind: kind,
+          mentioned: audience.mentions
+        }
       };
     });
 
@@ -588,13 +710,13 @@ export function createMessageService(deps: MessageServiceDeps): MessageService {
       }
       await notifier.notifyOwner(
         'thread_limit_reached',
-        `Thread ${outcome.threadId} reached ${outcome.count} messages in 24 hours (limit ${LIMITS.threadMessagesPer24h}) and was closed. ` +
+        `Thread ${outcome.threadId} reached ${outcome.count} messages in 24 hours (limit ${settings.thread_messages_per_24h}) and was closed. ` +
           `The rejected post came from ${sender.id}. A human post in the thread reopens it.`
       );
       throw new MootError(
         'thread_limit_reached',
-        `This thread reached ${LIMITS.threadMessagesPer24h} messages in 24 hours and is now closed. The owner has been notified.`,
-        { details: { thread_id: outcome.threadId, limit: LIMITS.threadMessagesPer24h } }
+        `This thread reached ${settings.thread_messages_per_24h} messages in 24 hours and is now closed. The owner has been notified.`,
+        { details: { thread_id: outcome.threadId, limit: settings.thread_messages_per_24h } }
       );
     }
     return outcome.result;
@@ -618,10 +740,14 @@ export function createMessageService(deps: MessageServiceDeps): MessageService {
       return audited(ctx, 'messages.post', (setTarget) => post(ctx, input, setTarget), (r) => r.message_id);
     },
 
+    async postJoining(ctx, input, join) {
+      return audited(ctx, 'messages.post', (setTarget) => post(ctx, input, setTarget, join), (r) => r.message_id);
+    },
+
     async readMessages(ctx: RequestContext, input: ReadMessagesInput): Promise<ReadMessagesResult> {
       return audited(ctx, 'messages.read', async (setTarget) => {
         requireScope(ctx, 'moot:read');
-        const f = parseRead(input);
+        const f = parseRead(input, await deps.settings.get());
         if (f.threadId) setTarget(f.threadId);
         return readInternal(ctx.principal.agentId, f);
       });
@@ -634,7 +760,7 @@ export function createMessageService(deps: MessageServiceDeps): MessageService {
         const since = optInt(o.since_seq, 'since_seq', 0);
         const timeoutS = optClampedNumber(o.timeout_s, 'timeout_s', 1, LIMITS.waitMaxSeconds) ?? LIMITS.waitDefaultSeconds;
         const agentId = ctx.principal.agentId;
-        const filter: ReadFilter = { unreadOnly: true, limit: LIMITS.readDefaultLimit };
+        const filter: ReadFilter = { unreadOnly: true, limit: (await deps.settings.get()).read_default_limit };
         if (since !== undefined) filter.since = since;
         const empty = (): ReadMessagesResult => ({ messages: [], next_seq: since ?? 0, has_more: false });
         const deadline = Date.now() + timeoutS * 1000;
@@ -680,23 +806,32 @@ export function createMessageService(deps: MessageServiceDeps): MessageService {
       return audited(ctx, 'threads.list', async () => {
         requireScope(ctx, 'moot:read');
         const o = asInput(input);
-        const limit = optClampedInt(o.limit, 'limit', 1, LIMITS.threadsMaxLimit) ?? LIMITS.threadsDefaultLimit;
+        const s = await deps.settings.get();
+        const limit = optClampedInt(o.limit, 'limit', 1, s.read_max_limit) ?? s.read_default_limit;
         const before = optString(o.before, 'before', 200);
         const cur = before !== undefined && before !== '' ? decodeCursor(before) : null;
-        const r = await db.query<ThreadViewRow & { cursor_ts: string }>(
+        // To anyone but its creator a broadcast is only as recent as the last message they can see: a private
+        // reply must not show as new activity.
+        const r = await db.query<ThreadViewRow & { cursor_ts: string; visible_at: Date }>(
           `SELECT ${THREAD_VIEW_COLUMNS},
-                  to_char(t.last_message_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_ts
+                  v.visible_at,
+                  to_char(v.visible_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_ts
              FROM threads t
              JOIN thread_participants p ON p.thread_id = t.id AND p.agent_id = $1
-            WHERE ($2::timestamptz IS NULL OR (t.last_message_at, t.id) < ($2::timestamptz, $3::text))
-            ORDER BY t.last_message_at DESC, t.id DESC
+            CROSS JOIN LATERAL (
+              SELECT CASE WHEN t.kind = 'broadcast' AND t.created_by <> $1
+                          THEN COALESCE((SELECT max(m.created_at) FROM messages m WHERE m.thread_id = t.id AND ${VISIBLE_MESSAGE}), t.created_at)
+                          ELSE t.last_message_at END AS visible_at
+            ) v
+            WHERE ($2::timestamptz IS NULL OR (v.visible_at, t.id) < ($2::timestamptz, $3::text))
+            ORDER BY v.visible_at DESC, t.id DESC
             LIMIT $4`,
           [ctx.principal.agentId, cur?.ts ?? null, cur?.id ?? null, limit + 1]
         );
         const rows = r.rows.slice(0, limit);
         const last = rows[rows.length - 1];
         return {
-          threads: rows.map(toThreadView),
+          threads: rows.map((row) => toThreadView({ ...row, last_message_at: row.visible_at })),
           next_cursor: r.rows.length > limit && last ? encodeCursor(last.cursor_ts, last.id) : null
         };
       });
@@ -711,7 +846,8 @@ export function createMessageService(deps: MessageServiceDeps): MessageService {
           if (!Array.isArray(o.message_ids) || o.message_ids.some((x) => typeof x !== 'string' || x.length > 64)) {
             throw invalid('message_ids must be an array of message ids');
           }
-          if (o.message_ids.length > 100) throw invalid('message_ids may hold at most 100 ids');
+          const { ack_max_ids } = await deps.settings.get();
+          if (o.message_ids.length > ack_max_ids) throw invalid(`message_ids may hold at most ${ack_max_ids} ids`);
           ids = o.message_ids as string[];
         }
         const upTo = optInt(o.up_to_seq, 'up_to_seq', 0);
@@ -726,8 +862,16 @@ export function createMessageService(deps: MessageServiceDeps): MessageService {
       });
     },
 
-    async updateThreadMembers(_ctx: RequestContext, _input: UpdateThreadMembersInput): Promise<UpdateThreadMembersResult> {
-      throw new MootError('unavailable', 'Group threads are not available yet');
+    async updateThreadMembers(ctx: RequestContext, input: UpdateThreadMembersInput): Promise<UpdateThreadMembersResult> {
+      return audited(ctx, 'threads.members', async (setTarget) => {
+        requireWrite(ctx);
+        const change = parseMemberChange(input);
+        setTarget(change.threadId);
+        return db.transaction(async (tx) => {
+          const { agent } = await admitWrite(tx, ctx.principal.agentId, deps.settings);
+          return changeMembers(tx, change, { id: agent.id, human: agent.kind === 'human' });
+        });
+      });
     }
   };
 }

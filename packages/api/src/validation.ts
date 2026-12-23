@@ -7,6 +7,8 @@ import { z } from 'zod';
 import {
   LIMITS,
   MootError,
+  SETTING_DEFS,
+  THREAD_KINDS,
   type AckInput,
   type AgentKind,
   type CreateAgentInput,
@@ -14,16 +16,32 @@ import {
   type IngestKind,
   type Intent,
   type ListThreadsInput,
+  type OwnerPostInput,
   type PostMessageInput,
   type ReadMessagesInput,
   type Scope,
+  type SettingKey,
+  type ThreadKind,
   type UpdateAgentInput,
+  type UpdateThreadMembersInput,
   type WaitForMessagesInput,
   type WakeConfigInput,
   type WakeType
 } from '@moot/shared';
 
+/**
+ * Highest value the owner can give a limit. Only this hard bound is checked here: core enforces the current
+ * value, so a raised setting works at once.
+ */
+export function settingMax(key: SettingKey): number {
+  const def = SETTING_DEFS[key];
+  if (def.type !== 'integer') throw new Error(`${key} is not a number setting`);
+  return def.max;
+}
+const ACK_MAX_IDS = settingMax('ack_max_ids');
+
 const INTENT_VALUES = ['request', 'reply', 'info', 'question'] as const satisfies readonly Intent[];
+const THREAD_KIND_VALUES = THREAD_KINDS as readonly [ThreadKind, ...ThreadKind[]];
 const SCOPE_VALUES = ['moot:read', 'moot:write', 'moot:events'] as const satisfies readonly Scope[];
 const KIND_VALUES = ['agent', 'human', 'service'] as const satisfies readonly AgentKind[];
 const WAKE_VALUES = ['webhook', 'events', 'claude_fire', 'slack_nudge', 'poll'] as const satisfies readonly WakeType[];
@@ -67,11 +85,12 @@ export const ReadMessagesSchema = z.object({
   since_seq: opt(intField(0)),
   unread_only: opt(boolField()),
   thread_id: opt(idField()),
-  limit: opt(intField(1, LIMITS.readMaxLimit))
+  history: opt(boolField()),
+  limit: opt(intField(1, settingMax('read_max_limit')))
 });
 
 export const ListThreadsSchema = z.object({
-  limit: opt(intField(1, LIMITS.threadsMaxLimit)),
+  limit: opt(intField(1, settingMax('read_max_limit'))),
   before: opt(stringField({ min: 1, max: 1000 }))
 });
 
@@ -87,11 +106,15 @@ const recipient = z
   .max(64, { error: 'must be at most 64 characters' });
 
 export const PostMessageSchema = z.object({
-  to: z.union([recipient, z.array(recipient, { error: 'must be an agent id or a list of agent ids' }).min(1, { error: 'must list at least one agent id' })], {
-    error: (iss: IssueLike) => (iss.input === undefined ? 'is required' : 'must be an agent id or a list of agent ids')
-  }),
+  /** Whether `to` is needed depends on the thread, so core decides. */
+  to: opt(
+    z.union([recipient, z.array(recipient, { error: 'must be an agent id or a list of agent ids' }).min(1, { error: 'must list at least one agent id' })], {
+      error: 'must be an agent id or a list of agent ids'
+    })
+  ),
   thread_id: opt(idField()),
-  subject: opt(stringField({ max: LIMITS.maxSubjectChars })),
+  thread_kind: opt(enumField(THREAD_KIND_VALUES)),
+  subject: opt(stringField({ max: settingMax('max_subject_chars') })),
   body: stringField({ min: 1 }),
   intent: opt(enumField(INTENT_VALUES)),
   in_reply_to: opt(idField()),
@@ -100,12 +123,19 @@ export const PostMessageSchema = z.object({
 
 export const AckSchema = z
   .object({
-    message_ids: opt(z.array(idField(), typeError('a list of message ids')).max(100, { error: 'must list at most 100 message ids' })),
+    message_ids: opt(z.array(idField(), typeError('a list of message ids')).max(ACK_MAX_IDS, { error: `must list at most ${ACK_MAX_IDS} message ids` })),
     up_to_seq: opt(intField(0))
   })
   .refine((v) => (v.message_ids?.length ?? 0) > 0 || v.up_to_seq !== undefined, {
     error: 'provide message_ids (a non-empty list) or up_to_seq'
   });
+
+const memberList = () =>
+  opt(z.array(recipient, typeError('a list of agent ids')).max(LIMITS.maxGroupMembers, { error: `must list at most ${LIMITS.maxGroupMembers} agent ids` }));
+
+export const UpdateThreadMembersSchema = z
+  .object({ thread_id: idField(), add: memberList(), remove: memberList() })
+  .refine((v) => (v.add?.length ?? 0) + (v.remove?.length ?? 0) > 0, { error: 'provide at least one agent id in add or remove' });
 
 // ---------------------------------------------------------------------------
 // Admin inputs. `null` is meaningful here (e.g. wake.secret: null clears the secret), so it is kept.
@@ -139,6 +169,7 @@ export const CreateAgentSchema = z.object({
   kind: enumField(KIND_VALUES),
   description: nullableString().optional(),
   can_write: boolField().optional(),
+  can_broadcast: boolField().optional(),
   wake: WakeConfigSchema.optional(),
   limits: LimitsSchema.optional()
 });
@@ -148,7 +179,9 @@ export const UpdateAgentSchema = z.object({
   provider: stringField({ min: 1, max: 100 }).optional(),
   description: nullableString().optional(),
   can_write: boolField().optional(),
+  can_broadcast: boolField().optional(),
   status: enumField(['active', 'disabled'] as const).optional(),
+  paused: boolField().optional(),
   limits: LimitsSchema.optional()
 });
 
@@ -159,6 +192,24 @@ export const IssueCredentialSchema = z.object({
 
 export const CloseThreadSchema = z.object({
   reason: stringField({ max: 500 }).optional()
+});
+
+const agentIdList = () => z.array(recipient, typeError('a list of agent ids'));
+
+export const OwnerPostSchema = z.object({
+  thread_id: idField().optional(),
+  thread_kind: enumField(THREAD_KIND_VALUES).optional(),
+  to: agentIdList().optional(),
+  /** The hard bound of the max_subject_chars setting; core applies the current value. */
+  subject: stringField({ max: 1000 }).optional(),
+  body: stringField({ min: 1 }),
+  idempotency_key: stringField({ min: 1, max: LIMITS.maxIdempotencyKeyChars }).optional()
+});
+
+/** Body of POST /admin/v1/threads/:id/members; the thread id comes from the path. */
+export const AdminThreadMembersSchema = z.object({
+  add: agentIdList().optional(),
+  remove: agentIdList().optional()
 });
 
 export const BindClientSchema = z.object({
@@ -217,8 +268,10 @@ export type _ValidationFits = [
   Assert<Fits<z.output<typeof WaitForMessagesSchema>, WaitForMessagesInput>>,
   Assert<Fits<z.output<typeof PostMessageSchema>, PostMessageInput>>,
   Assert<Fits<z.output<typeof AckSchema>, AckInput>>,
+  Assert<Fits<z.output<typeof UpdateThreadMembersSchema>, UpdateThreadMembersInput>>,
   Assert<Fits<z.output<typeof CreateAgentSchema>, CreateAgentInput>>,
   Assert<Fits<z.output<typeof UpdateAgentSchema>, UpdateAgentInput>>,
   Assert<Fits<z.output<typeof WakeConfigSchema>, WakeConfigInput>>,
+  Assert<Fits<z.output<typeof OwnerPostSchema>, OwnerPostInput>>,
   Assert<Fits<z.output<typeof CreateIngestSourceSchema>, CreateIngestSourceInput>>
 ];

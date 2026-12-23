@@ -2,7 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createTestDb, type TestDb } from '@moot/db';
 import { canonicalJson, generateWebhookSecret, JsonRpcError, newThreadId, RPC, sha256Hex, testConfig, verifyWebhook, type MootConfig } from '@moot/shared';
 import { createDelivery, MESSAGE_CREATED_DESCRIPTOR, subscriptionId, type DeliveryModule } from '../src/index.js';
-import { ctxFor, DbAgents, echoHandler, FakeAudit, FakeNotifier, resetTables, silentLogger, startReceiver, upsertAgent, type Receiver } from './helpers.js';
+import { ctxFor, DbAgents, echoHandler, FakeAudit, FakeNotifier, fakeSettings, resetTables, silentLogger, startReceiver, upsertAgent, type Receiver } from './helpers.js';
 
 let t: TestDb;
 let r: Receiver;
@@ -21,6 +21,7 @@ function make(config: Partial<MootConfig> = {}, opts: { fetchImpl?: typeof fetch
       audit,
       agents,
       notifier: new FakeNotifier(),
+      settings: fakeSettings(),
       ...(opts.fetchImpl ? { fetchImpl: opts.fetchImpl } : {})
     },
     { now: () => clock, ...(opts.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : {}) }

@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { expect } from 'vitest';
 import { createDb, createTestDb, type TestDb } from '@moot/db';
-import { silentLogger, testConfig, type Agent, type AgentDirectory, type AuditEntry, type Db, type MootConfig } from '@moot/shared';
+import { defaultSettings, silentLogger, testConfig, type Agent, type AgentDirectory, type AuditEntry, type Db, type MootConfig, type MootSettings } from '@moot/shared';
 import { createOAuth, type OAuthModule } from '../src/index.js';
 
 /** Tiny AgentDirectory over the shared agents table (tests only; core owns the real one). */
@@ -89,6 +89,8 @@ export interface Harness {
   app: OAuthModule['routes'];
   config: MootConfig;
   clock: { now: Date };
+  /** Overrides of the default settings; change it at any time. */
+  settings: Partial<MootSettings>;
   audit: AuditEntry[];
   agents: ReturnType<typeof dbAgentDirectory>;
   fetchCalls: string[];
@@ -116,6 +118,7 @@ export async function setup(overrides: Partial<MootConfig> = {}, opts: { poolMax
   const audit: AuditEntry[] = [];
   const config = testConfig({ trustProxy: 1, ...overrides });
   const agents = dbAgentDirectory(db);
+  const settings: Partial<MootSettings> = {};
   const fetchCalls: string[] = [];
   let handler: (url: string, init?: RequestInit) => Response | Promise<Response> = () => new Response('no handler', { status: 599 });
   const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -129,6 +132,7 @@ export async function setup(overrides: Partial<MootConfig> = {}, opts: { poolMax
     logger: silentLogger,
     audit: { record: async (e) => void audit.push(e) },
     agents,
+    settings: { get: async () => ({ ...defaultSettings(config), ...settings }) },
     clock: () => clock.now,
     fetchImpl
   });
@@ -138,6 +142,7 @@ export async function setup(overrides: Partial<MootConfig> = {}, opts: { poolMax
     app: oauth.routes,
     config,
     clock,
+    settings,
     audit,
     agents,
     fetchCalls,

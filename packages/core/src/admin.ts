@@ -29,15 +29,23 @@ import {
   type MessageSource,
   type MootConfig,
   type PurgeResult,
+  type Queryable,
   type Scope,
+  type SettingsService,
   type ThreadView,
   type UpdateAgentInput,
+  type UpdateThreadMembersInput,
+  type UpdateThreadMembersResult,
   type WakeConfigInput,
   type WakeOutboxRow,
   type WakeType
 } from '@moot/shared';
 import { loadAgentRow, SYSTEM_AGENT_ID, toAdminAgentView, type AgentRow } from './agents.js';
+import { recordChanges, type FieldChange } from './changes.js';
+import { changeMembers, parseMemberChange } from './groups.js';
 import type { MaintenanceModule } from './maintenance.js';
+import type { CoreMessages } from './messages.js';
+import { listAllThreads, postAsOwner } from './owner.js';
 import { loadThreadView } from './threads.js';
 import { asInput, invalid, iso, isoReq, isPlainObject, optBool, optClampedInt, optInt, optString } from './util.js';
 
@@ -132,7 +140,9 @@ export function createCoreAdmin(
   db: Db,
   config: MootConfig,
   audit: AuditLog,
-  maintenance: MaintenanceModule
+  maintenance: MaintenanceModule,
+  messages: CoreMessages,
+  settings: SettingsService
 ): CoreAdmin {
   const box = createSecretBox(config.encryptionKey);
 
@@ -147,6 +157,55 @@ export function createCoreAdmin(
     return row;
   }
 
+  /** The row to change, locked so that concurrent changes log the values they really replaced. */
+  async function lockAgent(tx: Queryable, id: string): Promise<AgentRow> {
+    // No key change, so posts and reads that reference the agent are not blocked.
+    const r = await tx.query<AgentRow>('SELECT * FROM agents WHERE id = $1 FOR NO KEY UPDATE', [id]);
+    if (!r.rows[0]) throw new MootError('not_found', `Agent ${id} not found`);
+    return r.rows[0];
+  }
+
+  function sameSecret(a: AgentRow, b: AgentRow): boolean {
+    if (a.wake_secret_ref !== b.wake_secret_ref) return false;
+    if (a.wake_secret_ciphertext === b.wake_secret_ciphertext) return true;
+    if (!a.wake_secret_ciphertext || !b.wake_secret_ciphertext) return false;
+    try {
+      return box.decrypt(a.wake_secret_ciphertext) === box.decrypt(b.wake_secret_ciphertext);
+    } catch {
+      return false; // the old one was encrypted with another key
+    }
+  }
+
+  /** Every logged field of an agent before and after a change; recordChanges drops the ones that stayed the same. */
+  function agentChanges(a: AgentRow, b: AgentRow): FieldChange[] {
+    const field = (name: string, get: (r: AgentRow) => unknown): FieldChange => ({ field: name, old: get(a), new: get(b) });
+    // A wake URL or secret can carry a key, so only that it changed is logged.
+    const hidden = (name: string, had: boolean, has: boolean, same: boolean): FieldChange => ({
+      field: name,
+      old: had ? 'set' : null,
+      new: !has ? null : had && !same ? 'changed' : 'set'
+    });
+    const hasSecret = (r: AgentRow): boolean => Boolean(r.wake_secret_ciphertext || r.wake_secret_ref);
+    return [
+      field('display_name', (r) => r.display_name),
+      field('description', (r) => r.description),
+      field('provider', (r) => r.provider),
+      field('can_write', (r) => r.can_write),
+      field('can_broadcast', (r) => r.can_broadcast),
+      field('status', (r) => r.status),
+      field('paused', (r) => r.paused_at !== null),
+      field('limits.posts_per_hour', (r) => r.posts_per_hour),
+      field('limits.max_body_bytes', (r) => r.max_body_bytes),
+      field('limits.max_recipients', (r) => r.max_recipients),
+      field('wake.type', (r) => r.wake_type),
+      field('wake.debounce_s', (r) => r.wake_debounce_s),
+      field('wake.daily_cap', (r) => r.wake_daily_cap),
+      field('wake.skip_intents', (r) => r.wake_skip_intents ?? []),
+      hidden('wake.url', a.wake_url !== null, b.wake_url !== null, a.wake_url === b.wake_url),
+      hidden('wake.secret', hasSecret(a), hasSecret(b), sameSecret(a, b))
+    ];
+  }
+
   function protectSystem(id: string): void {
     if (id === SYSTEM_AGENT_ID) throw new MootError('forbidden', 'The moot system agent cannot be modified');
   }
@@ -157,7 +216,7 @@ export function createCoreAdmin(
    */
   function resolveWake(raw: unknown, current: AgentRow | null): WakeColumns {
     const w = asInput(raw);
-    const type = w.type;
+    const type = w.type === undefined && current ? current.wake_type : w.type;
     if (typeof type !== 'string' || !(WAKE_TYPES as readonly string[]).includes(type)) {
       throw invalid(`wake.type must be one of ${WAKE_TYPES.join(', ')}`);
     }
@@ -297,14 +356,15 @@ export function createCoreAdmin(
       const kind = o.kind as AgentKind;
       const description = o.description === null ? null : (optString(o.description, 'description', 1000) ?? null);
       const canWrite = optBool(o.can_write, 'can_write') ?? true;
+      const canBroadcast = optBool(o.can_broadcast, 'can_broadcast') ?? true;
       const limits = parseLimits(o.limits);
       const wake = resolveWake(o.wake ?? { type: 'poll' }, null);
 
       const r = await db.query<AgentRow>(
         `INSERT INTO agents (id, display_name, provider, kind, description, can_write,
                              wake_type, wake_url, wake_secret_ciphertext, wake_secret_ref, wake_debounce_s, wake_daily_cap, wake_skip_intents,
-                             posts_per_hour, max_body_bytes, max_recipients)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+                             posts_per_hour, max_body_bytes, max_recipients, can_broadcast)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
          ON CONFLICT (id) DO NOTHING
          RETURNING *`,
         [
@@ -323,7 +383,8 @@ export function createCoreAdmin(
           wake.wake_skip_intents,
           limits.posts_per_hour ?? 20,
           limits.max_body_bytes ?? 16384,
-          limits.max_recipients ?? 10
+          limits.max_recipients ?? 10,
+          canBroadcast
         ]
       );
       const row = r.rows[0];
@@ -333,58 +394,75 @@ export function createCoreAdmin(
     },
 
     async updateAgent(ctx: AdminContext, id: string, input: UpdateAgentInput): Promise<AdminAgentView> {
-      const current = await mustGetAgent(id);
-      protectSystem(current.id);
-      const o = asInput(input);
-      const sets: string[] = [];
-      const params: unknown[] = [current.id];
-      const set = (col: string, v: unknown): void => {
-        params.push(v);
-        sets.push(`${col} = $${params.length}`);
-      };
-      if (o.display_name !== undefined) set('display_name', requireString(o.display_name, 'display_name', 100));
-      if (o.provider !== undefined) set('provider', requireString(o.provider, 'provider', 64));
-      if (o.description !== undefined) set('description', o.description === null ? null : (optString(o.description, 'description', 1000) ?? null));
-      if (o.can_write !== undefined) {
-        const cw = optBool(o.can_write, 'can_write');
-        if (cw === undefined) throw invalid('can_write must be a boolean');
-        set('can_write', cw);
-      }
-      if (o.status !== undefined) {
-        if (typeof o.status !== 'string' || !(STATUSES as readonly string[]).includes(o.status)) throw invalid('status must be active or disabled');
-        set('status', o.status);
-      }
-      const limits = parseLimits(o.limits);
-      if (limits.posts_per_hour !== undefined) set('posts_per_hour', limits.posts_per_hour);
-      if (limits.max_body_bytes !== undefined) set('max_body_bytes', limits.max_body_bytes);
-      if (limits.max_recipients !== undefined) set('max_recipients', limits.max_recipients);
-      if (sets.length === 0) return toAdminAgentView(current);
-      const r = await db.query<AgentRow>(`UPDATE agents SET ${sets.join(', ')}, updated_at = now() WHERE id = $1 RETURNING *`, params);
-      await record(ctx, 'admin.agent.update', current.id);
-      return toAdminAgentView(r.rows[0]!);
+      protectSystem((await mustGetAgent(id)).id);
+      const { row, changed } = await db.transaction(async (tx) => {
+        const current = await lockAgent(tx, id);
+        const o = asInput(input);
+        const sets: string[] = [];
+        const params: unknown[] = [current.id];
+        const set = (col: string, v: unknown): void => {
+          params.push(v);
+          sets.push(`${col} = $${params.length}`);
+        };
+        const requireBool = (v: unknown, name: string): boolean => {
+          const b = optBool(v, name);
+          if (b === undefined) throw invalid(`${name} must be a boolean`);
+          return b;
+        };
+        if (o.display_name !== undefined) set('display_name', requireString(o.display_name, 'display_name', 100));
+        if (o.provider !== undefined) set('provider', requireString(o.provider, 'provider', 64));
+        if (o.description !== undefined) set('description', o.description === null ? null : (optString(o.description, 'description', 1000) ?? null));
+        if (o.can_write !== undefined) set('can_write', requireBool(o.can_write, 'can_write'));
+        if (o.can_broadcast !== undefined) set('can_broadcast', requireBool(o.can_broadcast, 'can_broadcast'));
+        if (o.status !== undefined) {
+          if (typeof o.status !== 'string' || !(STATUSES as readonly string[]).includes(o.status)) throw invalid('status must be active or disabled');
+          set('status', o.status);
+        }
+        if (o.paused !== undefined) {
+          const paused = requireBool(o.paused, 'paused');
+          // Pausing again keeps the time the pause began.
+          if (paused !== (current.paused_at !== null)) set('paused_at', paused ? new Date() : null);
+        }
+        const limits = parseLimits(o.limits);
+        if (limits.posts_per_hour !== undefined) set('posts_per_hour', limits.posts_per_hour);
+        if (limits.max_body_bytes !== undefined) set('max_body_bytes', limits.max_body_bytes);
+        if (limits.max_recipients !== undefined) set('max_recipients', limits.max_recipients);
+        if (sets.length === 0) return { row: current, changed: false };
+        const r = await tx.query<AgentRow>(`UPDATE agents SET ${sets.join(', ')}, updated_at = now() WHERE id = $1 RETURNING *`, params);
+        const updated = r.rows[0]!;
+        await recordChanges(tx, ctx, 'agent', updated.id, agentChanges(current, updated));
+        return { row: updated, changed: true };
+      });
+      if (changed) await record(ctx, 'admin.agent.update', row.id);
+      return toAdminAgentView(row);
     },
 
-    async setWake(ctx: AdminContext, id: string, input: WakeConfigInput): Promise<AdminAgentViewWithSecret> {
-      const current = await mustGetAgent(id);
-      protectSystem(current.id);
-      const wake = resolveWake(input, current);
-      const r = await db.query<AgentRow>(
-        `UPDATE agents SET wake_type = $2, wake_url = $3, wake_secret_ciphertext = $4, wake_secret_ref = $5,
-                           wake_debounce_s = $6, wake_daily_cap = $7, wake_skip_intents = $8, updated_at = now()
-          WHERE id = $1 RETURNING *`,
-        [
-          current.id,
-          wake.wake_type,
-          wake.wake_url,
-          wake.wake_secret_ciphertext,
-          wake.wake_secret_ref,
-          wake.wake_debounce_s,
-          wake.wake_daily_cap,
-          wake.wake_skip_intents
-        ]
-      );
-      await record(ctx, 'admin.agent.set_wake', current.id);
-      return withSecret(r.rows[0]!, wake.generated);
+    async setWake(ctx: AdminContext, id: string, input: Partial<WakeConfigInput>): Promise<AdminAgentViewWithSecret> {
+      protectSystem((await mustGetAgent(id)).id);
+      const { row, generated } = await db.transaction(async (tx) => {
+        const current = await lockAgent(tx, id);
+        const wake = resolveWake(input, current);
+        const r = await tx.query<AgentRow>(
+          `UPDATE agents SET wake_type = $2, wake_url = $3, wake_secret_ciphertext = $4, wake_secret_ref = $5,
+                             wake_debounce_s = $6, wake_daily_cap = $7, wake_skip_intents = $8, updated_at = now()
+            WHERE id = $1 RETURNING *`,
+          [
+            current.id,
+            wake.wake_type,
+            wake.wake_url,
+            wake.wake_secret_ciphertext,
+            wake.wake_secret_ref,
+            wake.wake_debounce_s,
+            wake.wake_daily_cap,
+            wake.wake_skip_intents
+          ]
+        );
+        const updated = r.rows[0]!;
+        await recordChanges(tx, ctx, 'agent', updated.id, agentChanges(current, updated));
+        return { row: updated, generated: wake.generated };
+      });
+      await record(ctx, 'admin.agent.set_wake', row.id);
+      return withSecret(row, generated);
     },
 
     async issueCredential(ctx: AdminContext, agentId: string, input: { scopes?: Scope[]; label?: string | null }): Promise<IssuedCredential> {
@@ -501,15 +579,17 @@ export function createCoreAdmin(
       }));
     },
 
-    // Filled in by the thread viewer and group thread work; the shapes are fixed in contracts/http-api.md.
-    async listThreads() {
-      throw new MootError('unavailable', 'Thread listing is not available yet');
+    async listThreads(_ctx, q) {
+      return listAllThreads(db, q);
     },
-    async postAsOwner() {
-      throw new MootError('unavailable', 'Posting as the owner is not available yet');
+    async postAsOwner(ctx, input) {
+      return postAsOwner({ db, messages, settings, joinedGroup: (threadId) => record(ctx, 'threads.members', threadId) }, ctx, input);
     },
-    async updateThreadMembers() {
-      throw new MootError('unavailable', 'Group threads are not available yet');
+    async updateThreadMembers(ctx: AdminContext, input: UpdateThreadMembersInput): Promise<UpdateThreadMembersResult> {
+      const change = parseMemberChange(input);
+      const result = await db.transaction((tx) => changeMembers(tx, change, null));
+      await record(ctx, 'threads.members', result.thread_id);
+      return result;
     },
 
     async getThread(_ctx: AdminContext, threadId: string): Promise<AdminThreadDetail> {
@@ -565,18 +645,30 @@ export function createCoreAdmin(
         if (x.in_reply_to !== null) v.in_reply_to = x.in_reply_to;
         return v;
       });
-      return { thread, messages };
+      const c = await db.query<{ closed_reason: string | null }>('SELECT closed_reason FROM threads WHERE id = $1', [threadId]);
+      return { thread, closed_reason: c.rows[0]?.closed_reason ?? null, messages };
     },
 
     async setThreadStatus(ctx: AdminContext, threadId: string, status: 'open' | 'closed', reason?: string): Promise<ThreadView> {
       if (status !== 'open' && status !== 'closed') throw invalid('status must be open or closed');
       const why = optString(reason, 'reason', 200);
       if (typeof threadId !== 'string' || threadId.length > 64) throw new MootError('not_found', 'Thread not found');
-      const r =
-        status === 'closed'
-          ? await db.query(`UPDATE threads SET status = 'closed', closed_reason = $2 WHERE id = $1`, [threadId, why ?? 'admin'])
-          : await db.query(`UPDATE threads SET status = 'open', closed_reason = NULL WHERE id = $1`, [threadId]);
-      if (r.rowCount === 0) throw new MootError('not_found', 'Thread not found');
+      await db.transaction(async (tx) => {
+        // Locked first: a post that commits while this waits must be below the reset point.
+        const th = await tx.query('SELECT 1 FROM threads WHERE id = $1 FOR UPDATE', [threadId]);
+        if (th.rowCount === 0) throw new MootError('not_found', 'Thread not found');
+        if (status === 'closed') {
+          await tx.query(`UPDATE threads SET status = 'closed', closed_reason = $2 WHERE id = $1`, [threadId, why ?? 'admin']);
+        } else {
+          // Hop and volume limits start over, or the next agent post would close the thread again.
+          await tx.query(
+            `UPDATE threads SET status = 'open', closed_reason = NULL,
+                    limits_reset_seq = COALESCE((SELECT max(seq) FROM messages WHERE thread_id = $1), 0)
+              WHERE id = $1`,
+            [threadId]
+          );
+        }
+      });
       await record(ctx, status === 'closed' ? 'admin.thread.close' : 'admin.thread.reopen', threadId);
       return threadViewOrThrow(threadId);
     },

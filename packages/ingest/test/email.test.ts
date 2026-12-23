@@ -260,6 +260,17 @@ describe('email json_hmac', () => {
     expect(h.audit.actions('ingest.accepted')).toHaveLength(1);
   });
 
+  it('answers 503 while the agent is paused, and accepts the same message after it is resumed', async () => {
+    const payload = email();
+    h.messages.fail = new MootError('agent_paused', 'paused');
+    expect((await sendJson(payload)).status).toBe(503);
+    expect((await sendJson(payload)).status).toBe(503);
+    expect(h.audit.rejections()).toEqual(['agent_paused', 'agent_paused']);
+    h.messages.fail = null;
+    expect((await sendJson(payload)).status).toBe(200);
+    expect(h.audit.actions('ingest.accepted')).toHaveLength(1);
+  });
+
   it('answers 404 for unknown sources, a source of another kind, and disabled sources', async () => {
     expect((await sendJson(email(), { path: '/ingest/email/ing_01JZZZZZZZZZZZZZZZZZZZZZZZ' })).status).toBe(404);
     expect((await sendJson(email(), { path: '/ingest/email/not-an-id' })).status).toBe(404);

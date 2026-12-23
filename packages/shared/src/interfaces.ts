@@ -194,6 +194,7 @@ export interface CreateAgentInput {
   kind: AgentKind;
   description?: string | null;
   can_write?: boolean;
+  can_broadcast?: boolean;
   wake?: WakeConfigInput;
   limits?: { posts_per_hour?: number; max_body_bytes?: number; max_recipients?: number };
 }
@@ -252,6 +253,8 @@ export interface WakeOutboxRow {
 
 export interface AdminThreadDetail {
   thread: ThreadView;
+  /** Why it is closed: hop_limit, thread_limit, admin (no reason given) or the owner's own words. */
+  closed_reason?: string | null;
   messages: Array<Omit<MessageView, 'acked'> & { recipients: Array<{ agent_id: string; delivered_at: string | null; acked_at: string | null; woken_at: string | null; expects_reply: boolean }> }>;
 }
 
@@ -288,8 +291,8 @@ export interface CoreAdmin {
   /** generated_secret: a whsec_ secret Moot generated for a webhook wake, returned exactly once. */
   createAgent(ctx: AdminContext, input: CreateAgentInput): Promise<AdminAgentView & { generated_secret?: string }>;
   updateAgent(ctx: AdminContext, id: string, input: UpdateAgentInput): Promise<AdminAgentView>;
-  /** Omitting `secret` keeps the current secret while the type is unchanged; null on a webhook rotates it (new generated_secret). */
-  setWake(ctx: AdminContext, id: string, input: WakeConfigInput): Promise<AdminAgentView & { generated_secret?: string }>;
+  /** Omitting `type` keeps the current one. Omitting `secret` keeps the current secret while the type is unchanged; null on a webhook rotates it (new generated_secret). */
+  setWake(ctx: AdminContext, id: string, input: Partial<WakeConfigInput>): Promise<AdminAgentView & { generated_secret?: string }>;
   issueCredential(ctx: AdminContext, agentId: string, input: { scopes?: Scope[]; label?: string | null }): Promise<IssuedCredential>;
   listCredentials(ctx: AdminContext, agentId?: string): Promise<CredentialInfo[]>;
   revokeCredential(ctx: AdminContext, credentialId: string): Promise<CredentialInfo>;
@@ -346,9 +349,11 @@ export interface AgentHealth {
   paused: boolean;
   wake_type: WakeType;
   last_seen_at: string | null;
-  /** Deliveries not acked. */
+  /** Neither read nor acked. */
   unread: number;
-  /** Of those, never read and asking for a reply. */
+  /** Read but not acked. */
+  unacked: number;
+  /** Of the unread ones, those asking for a reply. */
   waiting: number;
   oldest_waiting_at: string | null;
   last_wake_at: string | null;

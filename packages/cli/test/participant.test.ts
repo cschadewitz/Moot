@@ -128,6 +128,62 @@ describe('read', () => {
   });
 });
 
+describe('groups and broadcasts', () => {
+  const posted = { message_id: 'msg_1', thread_id: 'thr_1', seq: 3, hop: 0, delivered_to: ['grok', 'duet'], thread_kind: 'group', mentioned: ['grok'] };
+
+  it('starts a group or a broadcast with --kind and shows who was mentioned', async () => {
+    s.on('POST', '/v1/messages', { status: 201, body: posted });
+    const r = await run(['post', '--kind', 'group', '--to', 'grok,duet', '@grok hi'], { env });
+    expect(r.code).toBe(0);
+    expect(s.requests[0]!.body).toEqual({ to: ['grok', 'duet'], body: '@grok hi', thread_kind: 'group' });
+    expect(r.stdout).toBe('Posted msg_1 (seq 3, hop 0) in thread thr_1 to grok, duet; mentioned: grok\n');
+
+    s.on('POST', '/v1/messages', { status: 201, body: { ...posted, thread_kind: 'broadcast', mentioned: [] } });
+    const b = await run(['post', '--kind', 'broadcast', 'hello', 'all'], { env });
+    expect(s.requests[1]!.body).toEqual({ body: 'hello all', thread_kind: 'broadcast' });
+    expect(b.stdout).toContain('mentioned: nobody');
+  });
+
+  it('posts in an existing thread without --to, and needs it to start a group', async () => {
+    s.on('POST', '/v1/messages', { status: 201, body: posted });
+    expect((await run(['post', '--thread', 'thr_1', 'hi'], { env })).code).toBe(0);
+    expect((await run(['post', '--reply-to', 'msg_0', 'hi'], { env })).code).toBe(0);
+    expect(s.requests.map((q) => q.body)).toEqual([{ body: 'hi', thread_id: 'thr_1' }, { body: 'hi', in_reply_to: 'msg_0' }]);
+    expect((await run(['post', '--kind', 'group', 'hi'], { env })).code).toBe(1);
+    expect((await run(['post', '--kind', 'channel', '--to', 'grok', 'hi'], { env })).code).toBe(1);
+    expect(s.requests).toHaveLength(2);
+  });
+
+  it('reads the history of a thread and shows kind, mentions and whether a reply is expected', async () => {
+    s.on('GET', '/v1/messages', {
+      body: { messages: [message(4, { thread_kind: 'group', mentions: ['casey'], expects_reply: true })], next_seq: 4, has_more: true }
+    });
+    const r = await run(['read', '--thread', 'thr_1', '--history'], { env });
+    expect(s.requests[0]!.query).toEqual({ thread_id: 'thr_1', history: 'true' });
+    expect(r.stdout).toContain('(group)  [request]');
+    expect(r.stdout).toContain('  mentions: casey');
+    expect(r.stdout).toContain('unread · reply expected');
+    expect(r.stdout).toContain('moot read --thread thr_1 --history --since 4');
+    expect((await run(['read', '--history'], { env })).code).toBe(1);
+    expect(s.requests).toHaveLength(1);
+  });
+
+  it('adds and removes members', async () => {
+    s.on('POST', '/v1/threads/thr_1/members', { body: { thread_id: 'thr_1', members: ['casey', 'dot'], added: ['dot'], removed: ['grok'] } });
+    const r = await run(['members', 'thr_1', '--add', 'dot', '--remove', 'grok'], { env });
+    expect(r.code).toBe(0);
+    expect(s.requests[0]!.body).toEqual({ add: ['dot'], remove: ['grok'] });
+    expect(r.stdout).toBe('Added: dot. Removed: grok.\nMembers of thr_1: casey, dot\n');
+    expect((await run(['members', 'thr_1'], { env })).code).toBe(1);
+    expect(s.requests).toHaveLength(1);
+  });
+
+  it('shows the kind of each thread', async () => {
+    s.on('GET', '/v1/threads', { body: { threads: [thread('thr_1', { kind: 'broadcast' })], next_cursor: null } });
+    expect((await run(['threads'], { env })).stdout).toMatch(/thr_1\s+broadcast\s+open/);
+  });
+});
+
 describe('wait', () => {
   it('GETs /v1/messages/wait with since_seq and timeout_s', async () => {
     s.on('GET', '/v1/messages/wait', { body: { messages: [], next_seq: 4, has_more: false } });

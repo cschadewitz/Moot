@@ -20,6 +20,7 @@ import {
   type MootConfig,
   type Notifier,
   type SecretBox,
+  type SettingsService,
   type WakeDispatcher
 } from '@moot/shared';
 import { claudeFireText, eventBody, slackNudgeBody, summarize, webhookBody, type WakeItem } from './adapters.js';
@@ -31,7 +32,7 @@ import {
   VERIFICATION_CACHE_MS
 } from './constants.js';
 import type { Sender } from './outbound.js';
-import { backoffMs, classify, MAX_ATTEMPTS, RATE_LIMIT_ATTEMPT_WINDOW_MS, type Verdict } from './retry.js';
+import { backoffMs, classify, RATE_LIMIT_ATTEMPT_WINDOW_MS, type Verdict } from './retry.js';
 
 export const CLAUDE_FIRE_HEADERS = {
   'anthropic-version': '2023-06-01',
@@ -57,6 +58,7 @@ export interface DispatcherDeps {
   audit: AuditLog;
   agents: AgentDirectory;
   notifier: Notifier;
+  settings: Pick<SettingsService, 'get'>;
   box: SecretBox;
   send: Sender;
   now: () => Date;
@@ -118,7 +120,7 @@ async function runPool<T>(items: T[], limit: number, fn: (item: T) => Promise<vo
 }
 
 export function createWakeDispatcher(deps: DispatcherDeps): WakeDispatcher {
-  const { db, config, audit, agents, notifier, box } = deps;
+  const { db, config, audit, agents, notifier, settings, box } = deps;
   const log = deps.logger;
   const leaseMs = deps.leaseMs ?? 120_000;
   const instanceId = `disp_${randomBytes(8).toString('hex')}`;
@@ -218,8 +220,9 @@ export function createWakeDispatcher(deps: DispatcherDeps): WakeDispatcher {
       }
     }
     const inc = consume ? 1 : 0;
-    const exhausted = rows.filter((r) => r.attempt + inc >= MAX_ATTEMPTS);
-    const retry = rows.filter((r) => r.attempt + inc < MAX_ATTEMPTS);
+    const { wake_max_attempts: maxAttempts } = await settings.get();
+    const exhausted = rows.filter((r) => r.attempt + inc >= maxAttempts);
+    const retry = rows.filter((r) => r.attempt + inc < maxAttempts);
     if (retry.length > 0) {
       const top = Math.max(...retry.map((r) => r.attempt + inc));
       const delay = verdict.retryAfterMs ?? backoffMs(top);
@@ -301,7 +304,7 @@ export function createWakeDispatcher(deps: DispatcherDeps): WakeDispatcher {
       `UPDATE wake_outbox SET status = CASE WHEN attempt + 1 >= $3 THEN 'dead' ELSE 'failed' END,
               attempt = attempt + 1, next_attempt_at = $2, last_error = 'interrupted', updated_at = $2
         WHERE id = ANY($1::bigint[])`,
-      [ids(rows), now, MAX_ATTEMPTS]
+      [ids(rows), now, (await settings.get()).wake_max_attempts]
     );
   }
 
@@ -353,6 +356,8 @@ export function createWakeDispatcher(deps: DispatcherDeps): WakeDispatcher {
     if (!state) return; // another dispatcher holds this agent
     try {
       const agent = await agents.get(agentId);
+      // 0. Paused since this pass began (runOnce leaves out agents that already were): touch nothing.
+      if (agent && (agent.pausedAt || (agent.kind !== 'human' && (await settings.get()).paused))) return;
       await recoverStale(agent, agentId, now, stats);
       let rows = await loadDue(agentId, now);
       if (rows.length === 0) return;
@@ -476,6 +481,18 @@ export function createWakeDispatcher(deps: DispatcherDeps): WakeDispatcher {
     return markDead(agent, agent.id, rows, verdict.error, verdict.status, now, stats);
   }
 
+  /** Whether this agent, or all of them, were resumed after `since` (from the change log). */
+  async function resumedSince(agentId: string, since: Date): Promise<boolean> {
+    const r = await db.query(
+      `SELECT 1 FROM settings_changes
+        WHERE ((target_type = 'agent' AND target = $1 AND field = 'paused') OR (target_type = 'setting' AND target = 'paused'))
+          AND new_value IS DISTINCT FROM 'true'::jsonb AND ts > $2
+        LIMIT 1`,
+      [agentId, since]
+    );
+    return r.rowCount > 0;
+  }
+
   /** MCP Events: one event per matching subscription, describing the oldest row it covers. */
   async function sendEvents(agent: Agent, rows: DueRow[], state: WakeStateRow, now: Date, stats: Stats): Promise<void> {
     const subs = (
@@ -583,7 +600,9 @@ export function createWakeDispatcher(deps: DispatcherDeps): WakeDispatcher {
     for (const g of deadRows.values()) await markDead(agent, agent.id, g.rows, g.verdict.error, g.verdict.status, now, stats);
     // No active subscription matches: keep waiting for up to 24 h, then skip. Rows are re-checked every
     // minute, and at once when the agent subscribes (events/subscribe pulls them forward).
-    const expired = unmatched.filter((r) => r.createdAt.getTime() <= now.getTime() - EVENTS_NO_SUBSCRIPTION_WAIT_MS);
+    let expired = unmatched.filter((r) => r.createdAt.getTime() <= now.getTime() - EVENTS_NO_SUBSCRIPTION_WAIT_MS);
+    // Subscriptions run out during a long pause, so a resumed agent gets the same 24 h to subscribe again.
+    if (expired.length > 0 && (await resumedSince(agent.id, plus(now, -EVENTS_NO_SUBSCRIPTION_WAIT_MS)))) expired = [];
     await skip(agent.id, expired, 'no_subscription', now, stats);
     await defer(unmatched.filter((r) => !expired.includes(r)), plus(now, EVENTS_RECHECK_MS), now);
   }
@@ -593,7 +612,8 @@ export function createWakeDispatcher(deps: DispatcherDeps): WakeDispatcher {
   // -------------------------------------------------------------------------
 
   async function wakeNoReadMonitor(now: Date): Promise<void> {
-    const cutoff = new Date(now.getTime() - config.wakeNoReadAlertSeconds * 1000);
+    const { wake_no_read_alert_seconds: alertSeconds } = await settings.get();
+    const cutoff = new Date(now.getTime() - alertSeconds * 1000);
     const r = await db.query<{ agent_id: string; n: number; oldest: number }>(
       `WITH due AS (
          UPDATE deliveries SET wake_alerted_at = $2
@@ -603,7 +623,7 @@ export function createWakeDispatcher(deps: DispatcherDeps): WakeDispatcher {
        SELECT agent_id, count(*)::int AS n, min(seq) AS oldest FROM due GROUP BY agent_id ORDER BY agent_id`,
       [cutoff, now]
     );
-    const minutes = Math.round(config.wakeNoReadAlertSeconds / 60);
+    const minutes = Math.round(alertSeconds / 60);
     for (const row of r.rows) {
       await notifyOwner(
         'wake_no_read',
@@ -630,6 +650,8 @@ export function createWakeDispatcher(deps: DispatcherDeps): WakeDispatcher {
     const stats: Stats = { sent: 0, failed: 0, skipped: 0 };
     const sweepStale = now.getTime() - lastStaleSweep >= STALE_SWEEP_INTERVAL_MS || now.getTime() < lastStaleSweep;
     if (sweepStale) lastStaleSweep = now.getTime();
+    const { paused: allPaused } = await settings.get();
+    // Paused agents are left out here, so their waiting rows do not use up the agents a pass can handle.
     const due = await db.query<{ agent_id: string }>(
       `SELECT agent_id FROM (
          SELECT agent_id, next_attempt_at AS due FROM wake_outbox
@@ -638,8 +660,9 @@ export function createWakeDispatcher(deps: DispatcherDeps): WakeDispatcher {
          SELECT agent_id, updated_at AS due FROM wake_outbox
           WHERE $3::boolean AND status = 'sending' AND updated_at <= $2
        ) d
+       JOIN agents a ON a.id = d.agent_id AND a.paused_at IS NULL AND (a.kind = 'human' OR NOT $5::boolean)
        GROUP BY agent_id ORDER BY min(due) LIMIT $4`,
-      [now, new Date(now.getTime() - leaseMs), sweepStale, MAX_AGENTS_PER_PASS]
+      [now, new Date(now.getTime() - leaseMs), sweepStale, MAX_AGENTS_PER_PASS, allPaused]
     );
     await runPool(due.rows, AGENT_CONCURRENCY, async ({ agent_id }) => {
       if (stopping) return;

@@ -77,6 +77,12 @@ describe('messages from the previous server during an upgrade', () => {
     expect(messages.map((m) => [m.id, m.expects_reply])).toEqual([['msg_old_ask', true], ['msg_old_info', false]]);
     const sizes = await env.t.db.query(`SELECT id, body_bytes FROM messages WHERE thread_id = $1 ORDER BY seq`, [threadId]);
     expect(sizes.rows).toEqual([{ id: 'msg_old_ask', body_bytes: 11 }, { id: 'msg_old_info', body_bytes: 3 }]);
+
+    // Both count towards the statistics: the sizes in full, and the question as the start of the answer time.
+    await env.core.messages.postMessage(await ctxFor(env, 'bob'), { thread_id: threadId, to: 'ann', body: 'hi' });
+    const stats = await env.core.stats.messages({}, { days: null });
+    expect(stats.threads.find((t) => t.thread_id === threadId)!.size).toMatchObject({ measured: 3, total_bytes: 16 });
+    expect(stats.agents.find((a) => a.agent_id === 'bob')!.response.replies).toBe(1);
   });
 });
 

@@ -14,7 +14,7 @@ sender lists in `to`, and wakes them. The other two kinds decide the recipients 
 
 ## Mentions
 
-`parseMentions` (`@moot/shared`) finds `@agent-id` in the body. Only ids that are recipients of this message count; the
+`parseMentions` (`@moot/shared`) finds `@agent-id` in the body, matching the ids of all agents, whatever their status. Only ids that are recipients of this message count; the
 rest are ignored. The result is stored in `messages.mentions` and returned as `mentioned` (post) and `mentions` (read).
 Direct threads ignore mentions: `messages.mentions` stays empty.
 

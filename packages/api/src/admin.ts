@@ -2,7 +2,7 @@
  * Admin API under /admin/v1 (contracts/http-api.md "Admin API"). Bearer MOOT_ADMIN_TOKEN; every route
  * answers 404 when the token is not configured. Semantic validation lives in core / oauth / ingest.
  */
-import { MootError, newRequestId, type AdminContext } from '@moot/shared';
+import { MootError, newRequestId, THREAD_KINDS, type AdminContext, type ThreadKind } from '@moot/shared';
 import { z } from 'zod';
 import type { Context, Hono } from 'hono';
 import { authenticateAdmin } from './auth.js';
@@ -10,11 +10,13 @@ import { clientIp, emptyResponse, jsonResponse, readJsonObject } from './http.js
 import { intParam, restErrorResponse, strParam } from './rest.js';
 import type { ApiRuntime } from './types.js';
 import {
+  AdminThreadMembersSchema,
   BindClientSchema,
   CloseThreadSchema,
   CreateAgentSchema,
   CreateIngestSourceSchema,
   IssueCredentialSchema,
+  OwnerPostSchema,
   parseInput,
   UpdateAgentSchema,
   UpdateIngestSourceSchema,
@@ -37,6 +39,25 @@ const WakesQuerySchema = z.object({
   status: queryString.optional()
 });
 
+const ChangesQuerySchema = z.object({
+  limit: positiveInt.optional(),
+  before_id: positiveInt.optional(),
+  target_type: z.enum(['setting', 'agent'], { error: 'must be setting or agent' }).optional(),
+  target: queryString.optional()
+});
+
+const daysError = { error: 'must be a number of days from 1 to 3650, or all' };
+/** null means all time. */
+const StatsQuerySchema = z.object({ days: z.int(daysError).min(1, daysError).max(3650, daysError).nullable().optional() });
+
+const ThreadsQuerySchema = z.object({
+  limit: positiveInt.optional(),
+  before: z.string().max(1000, { error: 'must be at most 1000 characters' }).optional(),
+  status: z.enum(['open', 'closed'], { error: 'must be open or closed' }).optional(),
+  kind: z.enum(THREAD_KINDS as readonly [ThreadKind, ...ThreadKind[]], { error: `must be one of ${THREAD_KINDS.join(', ')}` }).optional(),
+  agent_id: queryString.optional()
+});
+
 type AdminHandler = (c: Context, actx: AdminContext) => Promise<Response>;
 
 function param(c: Context, name: string): string {
@@ -46,7 +67,7 @@ function param(c: Context, name: string): string {
 }
 
 export function registerAdmin(routes: Hono, rt: ApiRuntime): void {
-  const { core, oauth, ingest } = rt.admin;
+  const { core, oauth, ingest, settings, stats, health } = rt.admin;
 
   const handle =
     (fn: AdminHandler) =>
@@ -136,7 +157,68 @@ export function registerAdmin(routes: Hono, rt: ApiRuntime): void {
     })
   );
 
+  // Settings, statistics and health
+  routes.get('/admin/v1/settings', handle(async (_c, a) => jsonResponse(200, { settings: await settings.list(a) })));
+  routes.patch(
+    '/admin/v1/settings',
+    // Core knows the keys, types and bounds.
+    handle(async (c, a) => jsonResponse(200, { settings: await settings.update(a, await body(c)) }))
+  );
+  routes.get(
+    '/admin/v1/settings/changes',
+    handle(async (c, a) => {
+      const q = parseInput(
+        ChangesQuerySchema,
+        {
+          limit: intParam(c.req.query('limit')),
+          before_id: intParam(c.req.query('before_id')),
+          target_type: strParam(c.req.query('target_type')),
+          target: strParam(c.req.query('target'))
+        },
+        'query'
+      );
+      return jsonResponse(200, { changes: await settings.changes(a, q) });
+    })
+  );
+  routes.get(
+    '/admin/v1/stats',
+    handle(async (c, a) => {
+      const days = c.req.query('days');
+      return jsonResponse(200, await stats.messages(a, parseInput(StatsQuerySchema, { days: days === 'all' ? null : intParam(days) }, 'query')));
+    })
+  );
+  routes.get('/admin/v1/health/agents', handle(async (_c, a) => jsonResponse(200, { agents: await health.agents(a) })));
+
   // Threads
+  routes.get(
+    '/admin/v1/threads',
+    handle(async (c, a) => {
+      const q = parseInput(
+        ThreadsQuerySchema,
+        {
+          limit: intParam(c.req.query('limit')),
+          before: strParam(c.req.query('before')),
+          status: strParam(c.req.query('status')),
+          kind: strParam(c.req.query('kind')),
+          agent_id: strParam(c.req.query('agent_id'))
+        },
+        'query'
+      );
+      return jsonResponse(200, await core.listThreads(a, q));
+    })
+  );
+  routes.post(
+    '/admin/v1/threads/messages',
+    handle(async (c, a) => jsonResponse(201, await core.postAsOwner(a, parseInput(OwnerPostSchema, await body(c), 'message'))))
+  );
+  routes.post(
+    '/admin/v1/threads/:id/members',
+    handle(async (c, a) => {
+      const thread_id = param(c, 'id');
+      const input = parseInput(AdminThreadMembersSchema, await body(c), 'member change');
+      return jsonResponse(200, await core.updateThreadMembers(a, { thread_id, ...input }));
+    })
+  );
   routes.get('/admin/v1/threads/:id', handle(async (c, a) => jsonResponse(200, await core.getThread(a, param(c, 'id')))));
   routes.post(
     '/admin/v1/threads/:id/close',

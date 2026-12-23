@@ -117,6 +117,7 @@ export function registerRest(routes: Hono, rt: ApiRuntime): void {
         since_seq: intParam(c.req.query('since_seq')),
         unread_only: boolParam(c.req.query('unread_only')),
         thread_id: strParam(c.req.query('thread_id')),
+        history: boolParam(c.req.query('history')),
         limit: intParam(c.req.query('limit'))
       }))
     )
@@ -134,6 +135,12 @@ export function registerRest(routes: Hono, rt: ApiRuntime): void {
         before: strParam(c.req.query('before'))
       }))
     )
+  );
+
+  // The thread is the one in the path, whatever the body says.
+  routes.post(
+    '/v1/threads/:id/members',
+    handle(run(op(OPERATIONS.update_thread_members), async (c) => ({ ...(await body(c)), thread_id: c.req.param('id') })))
   );
 
   routes.all(

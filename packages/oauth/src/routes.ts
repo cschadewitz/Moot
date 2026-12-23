@@ -231,7 +231,7 @@ export function createRoutes(d: RouteDeps): Hono {
         errorPage(
           'This client acts as another agent',
           `The address you are connecting is for agent "${wanted}", but this client is already bound to agent "${req.client.agent_id}". ` +
-            'Nothing was changed. Connect again with a separate client registration for this address (in Claude: remove the connector, add it again and choose "Register automatically").'
+            'Nothing was changed. Connect again with a separate client registration for this address (in Claude: remove the connector, register a client for this agent as in section 7.6 of the setup guide, and add the connector again with "Use your own OAuth client").'
         ),
         409,
         null

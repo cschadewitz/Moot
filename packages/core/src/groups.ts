@@ -2,7 +2,6 @@ import {
   LIMITS,
   MootError,
   parseMentions,
-  type Db,
   type Queryable,
   type ThreadKind,
   type UpdateThreadMembersResult
@@ -125,63 +124,61 @@ export function parseMemberChange(raw: unknown): MemberChange {
 }
 
 /**
- * Add and remove members of a group. `by` is the member asking, or null for the owner acting from the admin
- * side, who needs no membership and may change anyone.
+ * Add and remove members of a group, inside the caller's transaction. `by` is the member asking, or null for the
+ * owner acting from the admin side, who needs no membership and may change anyone.
  */
-export async function changeMembers(db: Db, c: MemberChange, by: { id: string; human: boolean } | null): Promise<UpdateThreadMembersResult> {
-  return db.transaction(async (tx) => {
-    // The same lock a post takes, so a message goes to the members before the change or after it, never a mix.
-    const th = await tx.query<{ kind: ThreadKind; status: string; created_by: string }>(
-      'SELECT kind, status, created_by FROM threads WHERE id = $1 FOR UPDATE',
+export async function changeMembers(tx: Queryable, c: MemberChange, by: { id: string; human: boolean } | null): Promise<UpdateThreadMembersResult> {
+  // The same lock a post takes, so a message goes to the members before the change or after it, never a mix.
+  const th = await tx.query<{ kind: ThreadKind; status: string; created_by: string }>(
+    'SELECT kind, status, created_by FROM threads WHERE id = $1 FOR UPDATE',
+    [c.threadId]
+  );
+  const thread = th.rows[0];
+  if (!thread) throw new MootError('not_found', 'Thread not found');
+  const loadMembers = async (): Promise<string[]> => {
+    const r = await tx.query<{ agent_id: string }>(
+      'SELECT agent_id FROM thread_participants WHERE thread_id = $1 ORDER BY joined_at, agent_id',
       [c.threadId]
     );
-    const thread = th.rows[0];
-    if (!thread) throw new MootError('not_found', 'Thread not found');
-    const loadMembers = async (): Promise<string[]> => {
-      const r = await tx.query<{ agent_id: string }>(
-        'SELECT agent_id FROM thread_participants WHERE thread_id = $1 ORDER BY joined_at, agent_id',
-        [c.threadId]
-      );
-      return r.rows.map((x) => x.agent_id);
-    };
-    const members = await loadMembers();
-    if (by && !members.includes(by.id)) throw new MootError('not_participant', 'You are not a participant in this thread');
-    if (thread.kind !== 'group') throw invalid('Only group threads have members to change');
-    if (by && !by.human) {
-      if (thread.status === 'closed') throw new MootError('thread_closed', 'This thread is closed. A human must post in it to reopen it.');
-      if (thread.created_by !== by.id && c.remove.some((id) => id !== by.id)) {
-        throw new MootError('forbidden', 'Only the creator of the group or a human may remove other members');
-      }
+    return r.rows.map((x) => x.agent_id);
+  };
+  const members = await loadMembers();
+  if (by && !members.includes(by.id)) throw new MootError('not_participant', 'You are not a participant in this thread');
+  if (thread.kind !== 'group') throw invalid('Only group threads have members to change');
+  if (by && !by.human) {
+    if (thread.status === 'closed') throw new MootError('thread_closed', 'This thread is closed. A human must post in it to reopen it.');
+    if (thread.created_by !== by.id && c.remove.some((id) => id !== by.id)) {
+      throw new MootError('forbidden', 'Only the creator of the group or a human may remove other members');
     }
+  }
 
-    const added = c.add.filter((id) => !members.includes(id));
-    const removed = c.remove.filter((id) => members.includes(id));
-    if (added.length > 0) {
-      const active = await activeAgents(tx, added);
-      const unknown = added.filter((id) => !active.has(id));
-      if (unknown.length > 0) throw unknownAgents(unknown);
-      checkGroupSize(members.length - removed.length + added.length);
-    }
-    if (removed.length > 0) {
-      await tx.query('DELETE FROM thread_participants WHERE thread_id = $1 AND agent_id = ANY($2::text[])', [c.threadId, removed]);
-    }
-    if (added.length > 0) {
-      await tx.query('INSERT INTO thread_participants (thread_id, agent_id) SELECT $1, a FROM unnest($2::text[]) AS a', [c.threadId, added]);
-      await insertMessage(tx, {
-        threadId: c.threadId,
-        from: SYSTEM_AGENT_ID,
-        body: `${added.join(', ')} joined the group, added by ${by ? by.id : 'the owner'}.`,
-        intent: 'info',
-        inReplyTo: null,
-        hop: 0,
-        source: 'service',
-        idempotencyKey: null,
-        recipients: await groupRecipients(tx, c.threadId, undefined),
-        wake: []
-      });
-    }
-    return { thread_id: c.threadId, members: await loadMembers(), added, removed };
-  });
+  const added = c.add.filter((id) => !members.includes(id));
+  const removed = c.remove.filter((id) => members.includes(id));
+  if (added.length > 0) {
+    const active = await activeAgents(tx, added);
+    const unknown = added.filter((id) => !active.has(id));
+    if (unknown.length > 0) throw unknownAgents(unknown);
+    checkGroupSize(members.length - removed.length + added.length);
+  }
+  if (removed.length > 0) {
+    await tx.query('DELETE FROM thread_participants WHERE thread_id = $1 AND agent_id = ANY($2::text[])', [c.threadId, removed]);
+  }
+  if (added.length > 0) {
+    await tx.query('INSERT INTO thread_participants (thread_id, agent_id) SELECT $1, a FROM unnest($2::text[]) AS a', [c.threadId, added]);
+    await insertMessage(tx, {
+      threadId: c.threadId,
+      from: SYSTEM_AGENT_ID,
+      body: `${added.join(', ')} joined the group, added by ${by ? by.id : 'the owner'}.`,
+      intent: 'info',
+      inReplyTo: null,
+      hop: 0,
+      source: 'service',
+      idempotencyKey: null,
+      recipients: await groupRecipients(tx, c.threadId, undefined),
+      wake: []
+    });
+  }
+  return { thread_id: c.threadId, members: await loadMembers(), added, removed };
 }
 
 export function checkGroupSize(members: number): void {

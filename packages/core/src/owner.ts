@@ -4,19 +4,20 @@ import {
   THREAD_KINDS,
   type AdminContext,
   type AdminListThreadsQuery,
-  type CoreAdmin,
   type Db,
-  type MessageService,
   type OwnerPostInput,
   type PostMessageInput,
   type PostMessageResult,
+  type Queryable,
+  type RequestContext,
   type SettingsService,
   type ThreadKind,
   type ThreadStatus,
   type ThreadView
 } from '@moot/shared';
 import { loadAgentRow, SYSTEM_AGENT_ID, type AgentRow } from './agents.js';
-import { decodeCursor, encodeCursor } from './messages.js';
+import { changeMembers } from './groups.js';
+import { decodeCursor, encodeCursor, type CoreMessages } from './messages.js';
 import { THREAD_VIEW_COLUMNS, toThreadView, type ThreadViewRow } from './threads.js';
 import { asInput, invalid, optClampedInt, optString } from './util.js';
 
@@ -58,10 +59,10 @@ export async function listAllThreads(db: Db, q: AdminListThreadsQuery): Promise<
 
 export interface OwnerPostDeps {
   db: Db;
-  messages: MessageService;
+  messages: Pick<CoreMessages, 'postMessage' | 'postJoining'>;
   settings: SettingsService;
-  /** Joins a group the way any new member does, note included. */
-  updateThreadMembers: CoreAdmin['updateThreadMembers'];
+  /** Told once a post that joined a group is stored. */
+  joinedGroup(threadId: string): Promise<void>;
 }
 
 /** The human agent the owner posts as: the setting, else the only active human. */
@@ -85,54 +86,55 @@ async function ownerAgent(db: Db, settings: SettingsService): Promise<AgentRow> 
 export async function postAsOwner(deps: OwnerPostDeps, ctx: AdminContext, raw: OwnerPostInput): Promise<PostMessageResult> {
   const { db } = deps;
   const o = asInput(raw);
-  // Checked here too, so that an empty form does not join the thread.
-  if (typeof o.body !== 'string' || o.body.trim().length === 0) throw invalid('body must not be empty');
   const threadId = optString(o.thread_id, 'thread_id', 64);
   const me = await ownerAgent(db, deps.settings);
   // Everything else is validated by postMessage.
-  const input: PostMessageInput = { body: o.body };
+  const input: PostMessageInput = { body: raw.body };
   if (raw.to !== undefined) input.to = raw.to;
   if (raw.thread_kind !== undefined) input.thread_kind = raw.thread_kind;
   if (raw.subject !== undefined) input.subject = raw.subject;
   if (raw.idempotency_key !== undefined) input.idempotency_key = raw.idempotency_key;
+
+  const as: RequestContext = {
+    principal: {
+      agentId: me.id,
+      agentKind: me.kind,
+      canWrite: me.can_write,
+      authType: 'static',
+      credentialId: null,
+      oauthClientId: null,
+      scopes: ['moot:read', 'moot:write']
+    },
+    channel: 'admin',
+    ip: ctx.ip ?? null
+  };
 
   if (threadId !== undefined) {
     input.thread_id = threadId;
     const t = await db.query<{ kind: ThreadKind }>('SELECT kind FROM threads WHERE id = $1', [threadId]);
     const kind = t.rows[0]?.kind;
     if (kind === undefined) throw new MootError('not_found', 'Thread not found');
-    const members = await db.query<{ agent_id: string; status: string }>(
-      `SELECT p.agent_id, a.status FROM thread_participants p JOIN agents a ON a.id = p.agent_id
-        WHERE p.thread_id = $1 ORDER BY p.joined_at, p.agent_id`,
-      [threadId]
-    );
     if (kind === 'direct' && input.to === undefined) {
-      input.to = members.rows.filter((m) => m.status === 'active' && m.agent_id !== me.id && m.agent_id !== SYSTEM_AGENT_ID).map((m) => m.agent_id);
-      if (input.to.length === 0) throw invalid('Nobody else in this thread can receive a message');
+      const others = await db.query<{ agent_id: string }>(
+        `SELECT p.agent_id FROM thread_participants p JOIN agents a ON a.id = p.agent_id
+          WHERE p.thread_id = $1 AND a.status = 'active' AND p.agent_id <> ALL($2::text[]) ORDER BY p.joined_at, p.agent_id`,
+        [threadId, [me.id, SYSTEM_AGENT_ID]]
+      );
+      if (others.rows.length === 0) throw invalid('Nobody else in this thread can receive a message');
+      input.to = others.rows.map((x) => x.agent_id);
     }
-    if (!members.rows.some((m) => m.agent_id === me.id)) {
+    let joinedGroup = false;
+    const join = async (tx: Queryable): Promise<void> => {
       if (kind === 'group') {
-        await deps.updateThreadMembers(ctx, { thread_id: threadId, add: [me.id] });
+        // The way any new member joins, note included. Does nothing for a member.
+        joinedGroup = (await changeMembers(tx, { threadId, add: [me.id], remove: [] }, null)).added.length > 0;
       } else {
-        await db.query('INSERT INTO thread_participants (thread_id, agent_id) VALUES ($1, $2) ON CONFLICT DO NOTHING', [threadId, me.id]);
+        await tx.query('INSERT INTO thread_participants (thread_id, agent_id) VALUES ($1, $2) ON CONFLICT DO NOTHING', [threadId, me.id]);
       }
-    }
+    };
+    const result = await deps.messages.postJoining(as, input, join);
+    if (joinedGroup) await deps.joinedGroup(threadId);
+    return result;
   }
-
-  return deps.messages.postMessage(
-    {
-      principal: {
-        agentId: me.id,
-        agentKind: me.kind,
-        canWrite: me.can_write,
-        authType: 'static',
-        credentialId: null,
-        oauthClientId: null,
-        scopes: ['moot:read', 'moot:write']
-      },
-      channel: 'admin',
-      ip: ctx.ip ?? null
-    },
-    input
-  );
+  return deps.messages.postMessage(as, input);
 }

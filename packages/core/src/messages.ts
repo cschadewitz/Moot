@@ -57,6 +57,15 @@ import {
   utf8Bytes
 } from './util.js';
 
+/** The mailbox as the rest of core sees it. */
+export interface CoreMessages extends MessageService {
+  /**
+   * postMessage, with `join` run in the same transaction just before the thread is looked at: a rejected post
+   * leaves nothing of it behind. Not run for a retry of a message already posted.
+   */
+  postJoining(ctx: RequestContext, input: PostMessageInput, join: (tx: Queryable) => Promise<void>): Promise<PostMessageResult>;
+}
+
 export interface MessageServiceDeps {
   db: Db;
   config: MootConfig;
@@ -274,7 +283,7 @@ export function decodeCursor(cursor: string): { ts: string; id: string } {
   return { ts, id };
 }
 
-export function createMessageService(deps: MessageServiceDeps): MessageService {
+export function createMessageService(deps: MessageServiceDeps): CoreMessages {
   const { db, logger, audit, notifier } = deps;
   const hub = new WaitHub(db, logger);
   const pollMs = deps.pollIntervalMs ?? 1000;
@@ -454,7 +463,12 @@ export function createMessageService(deps: MessageServiceDeps): MessageService {
     };
   }
 
-  async function post(ctx: RequestContext, raw: PostMessageInput, setTarget: (t: string | null) => void): Promise<PostMessageResult> {
+  async function post(
+    ctx: RequestContext,
+    raw: PostMessageInput,
+    setTarget: (t: string | null) => void,
+    join?: (tx: Queryable) => Promise<void>
+  ): Promise<PostMessageResult> {
     requireWrite(ctx);
     const sender = await loadAgentRow(db, ctx.principal.agentId);
     if (!sender || sender.status !== 'active') throw new MootError('forbidden', 'This agent is disabled');
@@ -552,6 +566,7 @@ export function createMessageService(deps: MessageServiceDeps): MessageService {
       }
 
       // 7. thread
+      await join?.(tx);
       let threadId = p.threadId;
       let parent: ParentRow | null = null;
       if (p.inReplyTo !== undefined && threadId === undefined) {
@@ -721,6 +736,10 @@ export function createMessageService(deps: MessageServiceDeps): MessageService {
       return audited(ctx, 'messages.post', (setTarget) => post(ctx, input, setTarget), (r) => r.message_id);
     },
 
+    async postJoining(ctx, input, join) {
+      return audited(ctx, 'messages.post', (setTarget) => post(ctx, input, setTarget, join), (r) => r.message_id);
+    },
+
     async readMessages(ctx: RequestContext, input: ReadMessagesInput): Promise<ReadMessagesResult> {
       return audited(ctx, 'messages.read', async (setTarget) => {
         requireScope(ctx, 'moot:read');
@@ -847,7 +866,7 @@ export function createMessageService(deps: MessageServiceDeps): MessageService {
         const caller = await loadAgentRow(db, ctx.principal.agentId);
         if (!caller || caller.status !== 'active') throw new MootError('forbidden', 'This agent is disabled');
         await requireNotPaused(caller, deps.settings);
-        return changeMembers(db, change, { id: caller.id, human: caller.kind === 'human' });
+        return db.transaction((tx) => changeMembers(tx, change, { id: caller.id, human: caller.kind === 'human' }));
       });
     }
   };

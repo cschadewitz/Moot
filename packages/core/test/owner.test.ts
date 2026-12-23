@@ -1,4 +1,4 @@
-import type { MessageService, PostMessageInput, RequestContext, SettingsService, UpdateThreadMembersInput } from '@moot/shared';
+import type { MootErrorCode, PostMessageInput, PostMessageResult, RequestContext, SettingsService } from '@moot/shared';
 import { defaultSettings } from '@moot/shared';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { postAsOwner, type OwnerPostDeps } from '../src/owner.js';
@@ -20,27 +20,26 @@ afterAll(async () => {
 function settingsWith(owner_agent_id: string | null): SettingsService {
   return { get: async () => ({ ...defaultSettings(env.config), owner_agent_id }) } as unknown as SettingsService;
 }
-/** Real database, recorded calls: core's group rules are tested where they live. */
-function recording(owner: string | null = null): { deps: OwnerPostDeps; posts: Array<{ ctx: RequestContext; input: PostMessageInput }>; joins: UpdateThreadMembersInput[] } {
+/** Records the posts; `join` runs for real. */
+function recording(owner: string | null = null): { deps: OwnerPostDeps; posts: Array<{ ctx: RequestContext; input: PostMessageInput }> } {
   const posts: Array<{ ctx: RequestContext; input: PostMessageInput }> = [];
-  const joins: UpdateThreadMembersInput[] = [];
-  const messages = {
-    postMessage: async (c: RequestContext, input: PostMessageInput) => {
-      posts.push({ ctx: c, input });
-      return { message_id: 'msg_x', thread_id: 'thr_x', seq: 1, hop: 0, delivered_to: [], thread_kind: 'group', mentioned: [] };
-    }
-  } as unknown as MessageService;
+  const postMessage = async (c: RequestContext, input: PostMessageInput): Promise<PostMessageResult> => {
+    posts.push({ ctx: c, input });
+    return { message_id: 'msg_x', thread_id: 'thr_x', seq: 1, hop: 0, delivered_to: [], thread_kind: 'group', mentioned: [] };
+  };
   return {
     posts,
-    joins,
     deps: {
       db: env.t.db,
-      messages,
+      messages: {
+        postMessage,
+        postJoining: async (c, input, join) => {
+          await env.t.db.transaction(join);
+          return postMessage(c, input);
+        }
+      },
       settings: settingsWith(owner),
-      updateThreadMembers: async (_c, input) => {
-        joins.push(input);
-        return { thread_id: input.thread_id, members: [], added: [], removed: [] };
-      }
+      joinedGroup: async () => {}
     }
   };
 }
@@ -91,24 +90,40 @@ describe('postAsOwner', () => {
     expect(e.message).toMatch(/Nobody else/);
   });
 
-  it('joins a group through updateThreadMembers, and only when not a member', async () => {
+  it('joins a group with the usual note, and only when not a member', async () => {
     const id = await insertThread(env.t.db, { kind: 'group', subject: null, createdBy: 'duet', maxHops: 6, participants: ['duet', 'grok'] });
-    const r = recording();
-    await postAsOwner(r.deps, ctx, { thread_id: id, body: 'hello @grok' });
-    expect(r.joins).toEqual([{ thread_id: id, add: ['casey'] }]);
-    expect(r.posts[0]!.input).toEqual({ thread_id: id, body: 'hello @grok' });
-    expect(r.posts[0]!.ctx).toMatchObject({ channel: 'admin', ip: '192.0.2.10', principal: { agentId: 'casey', agentKind: 'human', canWrite: true } });
+    const first = { thread_id: id, body: 'hello @grok', idempotency_key: 'join-1' };
+    expect(await env.core.admin.postAsOwner(ctx, first)).toMatchObject({ delivered_to: ['duet', 'grok'], mentioned: ['grok'] });
+    await env.core.admin.postAsOwner(ctx, { thread_id: id, body: 'again' });
+    const bodies = async (): Promise<Array<string | null>> => (await env.core.admin.getThread(ctx, id)).messages.map((m) => m.body);
+    const all = ['casey joined the group, added by the owner.', 'hello @grok', 'again'];
+    expect(await bodies()).toEqual(all);
+    expect((await env.core.admin.listAudit(ctx, { action: 'threads.members' })).filter((a) => a.target === id)).toHaveLength(1);
 
-    await env.t.db.query('INSERT INTO thread_participants (thread_id, agent_id) VALUES ($1, $2)', [id, 'casey']);
-    await postAsOwner(r.deps, ctx, { thread_id: id, body: 'again' });
-    expect(r.joins).toHaveLength(1);
+    // Retrying a post that got through does not bring back an owner who has left since.
+    await env.core.admin.updateThreadMembers(ctx, { thread_id: id, remove: ['casey'] });
+    await env.core.admin.postAsOwner(ctx, first);
+    expect(await inThread(id, 'casey')).toBe(0);
+    expect(await bodies()).toEqual(all);
+  });
+
+  it('joins nothing when the post is refused', async () => {
+    for (const kind of ['direct', 'group', 'broadcast'] as const) {
+      const id = await insertThread(env.t.db, { kind, subject: null, createdBy: 'duet', maxHops: 6, participants: ['duet', 'grok'] });
+      const refused: Array<[string, MootErrorCode]> = [[' ', 'invalid_request'], ['x'.repeat(20_000), 'too_large'], [`key AKIA${'A'.repeat(16)}`, 'secret_detected']];
+      for (const [body, code] of refused) await expectMootError(env.core.admin.postAsOwner(ctx, { thread_id: id, body }), code);
+      // Refused inside the transaction, after joining.
+      await expectMootError(env.core.admin.postAsOwner(ctx, { thread_id: id, body: 'x', to: ['gone'] }), kind === 'group' ? 'invalid_request' : 'unknown_agent');
+      expect(await inThread(id, 'casey')).toBe(0);
+      expect((await env.core.admin.getThread(ctx, id)).messages).toEqual([]);
+      expect((await env.core.admin.listAudit(ctx, { action: 'threads.members' })).filter((a) => a.target === id)).toEqual([]);
+    }
   });
 
   it('joins a broadcast without a note', async () => {
     const id = await insertThread(env.t.db, { kind: 'broadcast', subject: null, createdBy: 'duet', maxHops: 6, participants: ['duet', 'grok'] });
     const r = recording();
     await postAsOwner(r.deps, ctx, { thread_id: id, body: 'thanks' });
-    expect(r.joins).toEqual([]);
     expect(r.posts[0]!.input).toEqual({ thread_id: id, body: 'thanks' });
     expect(await inThread(id, 'casey')).toBe(1);
   });

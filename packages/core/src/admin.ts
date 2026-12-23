@@ -26,7 +26,6 @@ import {
   type Db,
   type Intent,
   type IssuedCredential,
-  type MessageService,
   type MessageSource,
   type MootConfig,
   type PurgeResult,
@@ -45,6 +44,7 @@ import { loadAgentRow, SYSTEM_AGENT_ID, toAdminAgentView, type AgentRow } from '
 import { recordChanges, type FieldChange } from './changes.js';
 import { changeMembers, parseMemberChange } from './groups.js';
 import type { MaintenanceModule } from './maintenance.js';
+import type { CoreMessages } from './messages.js';
 import { listAllThreads, postAsOwner } from './owner.js';
 import { loadThreadView } from './threads.js';
 import { asInput, invalid, iso, isoReq, isPlainObject, optBool, optClampedInt, optInt, optString } from './util.js';
@@ -141,7 +141,7 @@ export function createCoreAdmin(
   config: MootConfig,
   audit: AuditLog,
   maintenance: MaintenanceModule,
-  messages: MessageService,
+  messages: CoreMessages,
   settings: SettingsService
 ): CoreAdmin {
   const box = createSecretBox(config.encryptionKey);
@@ -583,10 +583,11 @@ export function createCoreAdmin(
       return listAllThreads(db, q);
     },
     async postAsOwner(ctx, input) {
-      return postAsOwner({ db, messages, settings, updateThreadMembers: (c, i) => this.updateThreadMembers(c, i) }, ctx, input);
+      return postAsOwner({ db, messages, settings, joinedGroup: (threadId) => record(ctx, 'threads.members', threadId) }, ctx, input);
     },
     async updateThreadMembers(ctx: AdminContext, input: UpdateThreadMembersInput): Promise<UpdateThreadMembersResult> {
-      const result = await changeMembers(db, parseMemberChange(input), null);
+      const change = parseMemberChange(input);
+      const result = await db.transaction((tx) => changeMembers(tx, change, null));
       await record(ctx, 'threads.members', result.thread_id);
       return result;
     },

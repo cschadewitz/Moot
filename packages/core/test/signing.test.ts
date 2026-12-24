@@ -1,6 +1,7 @@
-import { decodeJws, generateSigningKey, signJws, silentLogger, verifyJws } from '@moot/shared';
+import { createSecretBox, decodeJws, generateSigningKey, signJws, silentLogger, verifyJws, type ProofType } from '@moot/shared';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createCore, scanForSecrets } from '../src/index.js';
+import { createCore, scanForSecrets, scanMessageText } from '../src/index.js';
+import { insertActiveKey } from '../src/signing.js';
 import { setup, type Env } from './helpers.js';
 
 let env: Env;
@@ -68,15 +69,103 @@ describe('signing service', () => {
   });
 });
 
+describe('signing while the key changes', () => {
+  /** Resolves once some session waits for a lock, so the order of the two sides is certain. */
+  const someoneWaits = async (): Promise<void> => {
+    for (let i = 0; i < 200; i++) {
+      const r = await env.t.db.query<{ n: number }>(
+        `SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`
+      );
+      if (r.rows[0]!.n > 0) return;
+      await new Promise((done) => setTimeout(done, 20));
+    }
+    throw new Error('nothing waited for a lock');
+  };
+  const admin = { ip: null } as never;
+  const active = async (): Promise<string> => (await env.core.keys.listSigningKeys(admin)).find((k) => k.status === 'active')!.kid;
+
+  it.each(['rotate', 'revoke'] as const)('makes %s wait until what was signed is stored', async (how) => {
+    const { signing, keys } = env.core;
+    await signing.jwks();
+    const before = await active();
+    let done = false;
+    let change: Promise<unknown> | undefined;
+    const signed = await env.t.db.transaction(async (tx) => {
+      const s = await signing.sign('moot-message+jwt', { iat: now() }, tx);
+      change = (how === 'rotate' ? keys.rotateSigningKey(admin) : keys.revokeSigningKey(admin, before)).then(() => (done = true));
+      await someoneWaits();
+      expect(done).toBe(false);
+      return s;
+    });
+    await change;
+    expect(signed.kid).toBe(before);
+    expect(await active()).not.toBe(before);
+    // Signed before the change: valid after a rotation, and covered by a revocation.
+    expect(await signing.verify('moot-message+jwt', signed.token)).toMatchObject(how === 'rotate' ? { ok: true } : { ok: false, reason: 'revoked_key' });
+  });
+
+  it.each(['retired', 'revoked'] as const)('signs with the new key when the old one is being %s', async (status) => {
+    const before = await active();
+    let signed: ReturnType<typeof env.core.signing.sign> | undefined;
+    await env.t.db.transaction(async (tx) => {
+      // What rotateSigningKey and revokeSigningKey do, stopped before they commit.
+      await tx.query(
+        `UPDATE signing_keys SET status = $1, private_key_ciphertext = NULL, retired_at = now(),
+                revoked_at = CASE WHEN $1 = 'revoked' THEN now() END WHERE status = 'active'`,
+        [status]
+      );
+      await insertActiveKey(tx, createSecretBox(env.config.encryptionKey));
+      signed = env.core.signing.sign('moot-identity+jwt', { iat: now() });
+      await someoneWaits();
+    });
+    const s = await signed!;
+    expect(s.kid).not.toBe(before);
+    expect(s.kid).toBe(await active());
+    expect(await env.core.signing.verify('moot-identity+jwt', s.token)).toMatchObject({ ok: true });
+  });
+});
+
 describe('secret scan of signed statements', () => {
-  it('lets Moot statements through, and nothing that only looks like one', async () => {
-    const { token } = await env.core.signing.sign('moot-approval+jwt', { sub: 'a', iat: now() });
-    expect(scanForSecrets(`Here is the approval: ${token}`)).toBeNull();
+  const scan = (text: string) => scanMessageText(text, env.core.signing);
+  const sign = async (typ: ProofType, claims = {}): Promise<string> => (await env.core.signing.sign(typ, { sub: 'a', iat: now(), ...claims })).token;
+
+  it('lets through what this Moot signed to be passed on, also with a retired key', async () => {
+    const message = await sign('moot-message+jwt');
+    const approval = await sign('moot-approval+jwt');
+    expect(await scan(`Proof: ${message}, approval: ${approval}.`)).toBeNull();
+    await env.core.keys.rotateSigningKey({ ip: null } as never);
+    expect(await scan(message)).toBeNull();
+    // The plain scan knows no exceptions.
+    expect(scanForSecrets(message)).toBe('jwt');
+  });
+
+  it('refuses everything it has not verified', async () => {
+    const good = await sign('moot-message+jwt');
+    const [h, c, s] = good.split('.') as [string, string, string];
     const key = await generateSigningKey();
-    expect(scanForSecrets(await signJws('moot-post+jwt', { iss: 'a' }, key))).toBe('jwt');
-    expect(scanForSecrets(`eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0.${'a'.repeat(43)}`)).toBe('jwt');
-    // A secret hidden in the readable claims is still found.
-    const hiding = await env.core.signing.sign('moot-approval+jwt', { iat: now(), note: `AKIA${'A'.repeat(16)}` });
-    expect(scanForSecrets(hiding.token)).toBe('aws_access_key_id');
+    const claims = { iss: env.config.publicBaseUrl, iat: now() };
+    const refused = {
+      'signed with a key that is not ours': await signJws('moot-message+jwt', claims, key),
+      'changed claims': `${h}.${Buffer.from(JSON.stringify({ ...claims, sub: 'b' })).toString('base64url')}.${s}`,
+      'made-up signature': `${h}.${c}.${'A'.repeat(86)}`,
+      expired: await sign('moot-approval+jwt', { iat: now() - 100, exp: now() - 1 }),
+      'an identity statement': await sign('moot-identity+jwt', { aud: 'b' }),
+      'an agent signature': await signJws('moot-post+jwt', claims, key),
+      'another JWT': `eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0.${'a'.repeat(43)}`
+    };
+    for (const [what, token] of Object.entries(refused)) {
+      expect(await scan(token), what).toBe('jwt');
+      expect(await scan(`${good} ${token}`), `${what}, after a good one`).toBe('jwt');
+    }
+    expect(await scan(Array(11).fill(good).join(' '))).toBe('jwt');
+    const { kid } = decodeJws(good)!.header;
+    await env.core.keys.revokeSigningKey({ ip: null } as never, kid);
+    expect(await scan(good)).toBe('jwt');
+  });
+
+  it('finds a secret in the claims of a valid proof, and next to it', async () => {
+    const secret = `AKIA${'A'.repeat(16)}`;
+    expect(await scan(await sign('moot-approval+jwt', { note: secret }))).toBe('aws_access_key_id');
+    expect(await scan(`${await sign('moot-approval+jwt')} ${secret}`)).toBe('aws_access_key_id');
   });
 });

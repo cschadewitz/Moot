@@ -89,8 +89,12 @@ export type VerifyResult = { ok: true; kid: string; claims: Record<string, unkno
 
 /** Statements signed with Moot's own key (implemented by @moot/core; contracts/identity.md). */
 export interface SigningService {
-  /** Adds `iss`. The caller gives `iat` (seconds), and `exp` when the statement ends. */
-  sign(typ: ProofType, claims: Record<string, unknown> & { iat: number }, q?: Queryable): Promise<{ token: string; kid: string }>;
+  /**
+   * Adds `iss`. The caller gives `iat` (seconds), and `exp` when the statement ends.
+   * When the statement is stored, `tx` must be the transaction that stores it: the key cannot be rotated or revoked
+   * until that ends.
+   */
+  sign(typ: ProofType, claims: Record<string, unknown> & { iat: number }, tx?: Queryable): Promise<{ token: string; kid: string }>;
   /** Checks the type, signature, key, issuer and times. Never throws because of what the token holds. */
   verify(typ: ProofType, token: unknown, now?: Date): Promise<VerifyResult>;
   /** The public keys to publish: every key except revoked ones. */

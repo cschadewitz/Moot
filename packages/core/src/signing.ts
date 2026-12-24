@@ -41,13 +41,24 @@ export async function insertActiveKey(q: Queryable, box: SecretBox): Promise<voi
 export function createSigning(db: Db, config: MootConfig): SigningService {
   const box = createSecretBox(config.encryptionKey);
 
-  async function activeKey(q: Queryable): Promise<PrivateJwk> {
-    const find = () => q.query<{ public_key: string; private_key_ciphertext: string }>(`SELECT public_key, private_key_ciphertext FROM signing_keys WHERE status = 'active'`);
-    let row = (await find()).rows[0];
-    if (!row) {
-      await insertActiveKey(q, box);
-      row = (await find()).rows[0]!;
+  /**
+   * The active key, held until `tx` ends: a rotation or revocation waits for what is being signed, and signing that
+   * starts after one uses the new key.
+   */
+  async function holdActiveKey(tx: Queryable): Promise<PrivateJwk> {
+    const find = async () =>
+      (
+        await tx.query<{ public_key: string; private_key_ciphertext: string }>(
+          `SELECT public_key, private_key_ciphertext FROM signing_keys WHERE status = 'active' FOR SHARE`
+        )
+      ).rows[0];
+    let row = await find();
+    // None yet, or the one we waited for was just replaced: then nothing is inserted, and the next look finds the new one.
+    for (let i = 0; !row && i < 5; i++) {
+      await insertActiveKey(tx, box);
+      row = await find();
     }
+    if (!row) throw new Error('No active signing key: it was replaced again and again');
     let d: string;
     try {
       d = box.decrypt(row.private_key_ciphertext);
@@ -58,8 +69,9 @@ export function createSigning(db: Db, config: MootConfig): SigningService {
   }
 
   return {
-    async sign(typ, claims, q = db) {
-      const key = await activeKey(q);
+    async sign(typ, claims, tx) {
+      if (!tx) return db.transaction((own) => this.sign(typ, claims, own));
+      const key = await holdActiveKey(tx);
       return { token: await signJws(typ, { iss: config.publicBaseUrl, ...claims }, key), kid: keyThumbprint(key) };
     },
 

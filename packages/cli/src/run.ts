@@ -119,6 +119,15 @@ const stripTrailingNewlines = (s: string): string => s.replace(/(\r?\n)+$/, '');
 // runCli
 // ---------------------------------------------------------------------------
 
+/**
+ * `revoke <fingerprint>`: a fingerprint is random base64url, so one in 64 starts with "-" and would be read as an
+ * option. Such a one is moved to the end, behind "--".
+ */
+function dashedKeyLast(argv: readonly string[]): string[] {
+  const i = argv.findIndex((a, n) => /^-[A-Za-z0-9_-]{42}$/.test(a) && argv[n - 1] === 'revoke');
+  return i < 0 ? [...argv] : [...argv.slice(0, i), ...argv.slice(i + 1), '--', argv[i]!];
+}
+
 export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<number> {
   const stdout = io.stdout ?? process.stdout;
   const stderr = io.stderr ?? process.stderr;
@@ -902,7 +911,7 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
   // -------------------------------------------------------------------------
 
   try {
-    await program.parseAsync([...argv], { from: 'user' });
+    await program.parseAsync(dashedKeyLast(argv), { from: 'user' });
     return failedCheck ? EXIT.api : EXIT.ok;
   } catch (e) {
     return reportError(e, err);

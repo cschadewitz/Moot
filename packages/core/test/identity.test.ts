@@ -62,6 +62,9 @@ describe('message proofs', () => {
     const m = await send('quote me');
     const { proof } = await env.core.identity.getMessageProof(ben, { message_id: m.message_id });
     await env.core.messages.postMessage(ben, { to: 'eve', body: `amy said "quote me". Proof: ${proof}` });
+    // The type in the header is not enough: one that Moot did not sign is treated as the JWT it looks like.
+    const lookalike = await signJws('moot-message+jwt', decodeJws(proof)!.claims, await generateSigningKey());
+    await expectMootError(env.core.messages.postMessage(ben, { to: 'eve', body: lookalike }), 'secret_detected');
   });
 
   it('is only given to those who can read the message', async () => {

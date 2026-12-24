@@ -498,3 +498,14 @@ describe('admin gen-secrets', () => {
     expect(s.requests).toHaveLength(0);
   });
 });
+
+describe('admin keys', () => {
+  it.each([['keys', 'agent-keys'], ['signing-keys', 'signing-keys']])('%s revoke takes a fingerprint that starts with a dash', async (command, path) => {
+    const kid = `-${'aB3_-'.repeat(8)}xy`;
+    s.on('DELETE', `/admin/v1/${path}/${kid}`, { body: { kid, agent_id: 'grok', label: null, status: 'revoked', created_at: '2026-12-15T00:00:00.000Z', retired_at: null, revoked_at: '2026-12-15T00:00:00.000Z' } });
+    const r = await run(['admin', command, 'revoke', kid, '--json'], { env });
+    expect(r.stderr).toBe('');
+    expect(r.code).toBe(0);
+    expect(JSON.parse(r.stdout).kid).toBe(kid);
+  });
+});

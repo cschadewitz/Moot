@@ -87,6 +87,18 @@ describe('group threads: posting', () => {
     expect(read.messages[0]).toMatchObject({ mentions: ['cat', 'bob'], mention_names: ['Release Cat', 'BOB'], expects_reply: true });
   });
 
+  it('keeps a name from meaning another agent, and uses the id where older names clash', async () => {
+    await expectMootError(env.core.admin.updateAgent({}, 'cat', { display_name: 'Bob' }), 'conflict');
+    await env.t.db.query(`UPDATE agents SET display_name = 'someone' WHERE id = 'bob'`);
+    await expectMootError(env.core.admin.updateAgent({}, 'cat', { display_name: 'BOB' }), 'conflict');
+    await expectMootError(env.core.admin.createAgent({}, { id: 'someone', display_name: 'New', provider: 'x', kind: 'agent' }), 'conflict');
+    await env.t.db.query(`UPDATE agents SET display_name = 'bob' WHERE id = 'cat'`);
+    const g = await newGroup('ann', ['bob', 'cat'], 'hi');
+    const e = await expectMootError(post('ann', { thread_id: g.thread_id, body: '@bob hi', mentions: ['cat'] }), 'invalid_request');
+    expect(e.message).toContain('Write "@cat"');
+    await env.t.db.query(`UPDATE agents SET display_name = upper(id) WHERE id IN ('bob', 'cat')`);
+  });
+
   it('refuses a mention that is unknown, not a recipient, or missing from the text, and sends nothing', async () => {
     const g = await newGroup('ann', ['bob', 'cat'], 'hi');
     const said = (mentions: string[], body: string) => post('ann', { thread_id: g.thread_id, body, mentions });

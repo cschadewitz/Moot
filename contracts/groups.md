@@ -20,6 +20,8 @@ recipient can tell which part is for it.
 - `parseMentions` (`@moot/shared`) finds `@` with a display name or id in the body, for all agents, whatever their status.
   Case does not matter and the longest match wins. Matches that are recipients of this message count, also when they
   are not in the `mentions` parameter; the rest are ignored.
+- A new or changed display name may not be another agent's name or id, and a new id may not be another agent's name.
+  Where older agents still clash, the id wins, and the error and the admin page use the id.
 - Every id in the `mentions` parameter must be an active agent (else `unknown_agent`, `details.unknown`), a recipient
   of this message (else `invalid_request`, `details.not_recipients`) and mentioned in the body (else `invalid_request`,
   `details.missing`, with the text to write). After an error nothing is sent.

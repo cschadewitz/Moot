@@ -68,7 +68,9 @@ for (const box of document.querySelectorAll('textarea[data-agents]')) {
     list.children[i].scrollIntoView({ block: 'nearest' });
   };
   const pick = (a) => {
-    box.setRangeText('@' + a.name + ' ', start, box.selectionStart, 'end');
+    // Where an older name means another agent, only the id is certain.
+    const term = byTerm.get(a.name.toLowerCase()) === a ? a.name : a.id;
+    box.setRangeText('@' + term + ' ', start, box.selectionStart, 'end');
     close();
     sync();
     box.focus();

@@ -74,7 +74,7 @@ describe('admin pages and agents together', () => {
     expect(await a.core.admin.getAgent(by, id)).toMatchObject({ display_name: 'Release Bot', provider: 'openai', wake: { type: 'events' } });
     const again = await submit('/admin/connect', [['name', 'release bot'], ['app', 'claude']]);
     expect(again.to).toBe('/admin/connect');
-    expect(again.text).toContain('Another agent is named');
+    expect(again.text).toContain('Another agent has the name or ID');
     await a.core.admin.updateAgent(by, id, { status: 'disabled' });
   });
 

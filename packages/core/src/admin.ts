@@ -167,9 +167,10 @@ export function createCoreAdmin(
   }
 
   /** Names tell agents apart for people, and generated IDs do not, so no two may match. Call after lockAgentNames. */
+  /** An @mention can be a name or an id, so a name may not be another agent's id either. */
   async function requireFreeName(tx: Queryable, id: string, name: string): Promise<void> {
-    const r = await tx.query('SELECT 1 FROM agents WHERE lower(display_name) = lower($1) AND id <> $2 LIMIT 1', [name, id]);
-    if (r.rowCount > 0) throw new MootError('conflict', `Another agent is named "${name}"`);
+    const r = await tx.query('SELECT 1 FROM agents WHERE (lower(display_name) = lower($1) OR id = lower($1)) AND id <> $2 LIMIT 1', [name, id]);
+    if (r.rowCount > 0) throw new MootError('conflict', `Another agent has the name or ID "${name}"`);
   }
 
   function sameSecret(a: AgentRow, b: AgentRow): boolean {
@@ -399,6 +400,8 @@ export function createCoreAdmin(
         const created = r.rows[0];
         if (!created) throw new MootError('conflict', `Agent ${id} already exists`);
         await requireFreeName(tx, id, displayName);
+        const named = await tx.query('SELECT 1 FROM agents WHERE lower(display_name) = $1 AND id <> $1 LIMIT 1', [id]);
+        if (named.rowCount > 0) throw new MootError('conflict', `Another agent is named "${id}"`);
         return created;
       });
       await record(ctx, 'admin.agent.create', id);

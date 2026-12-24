@@ -72,7 +72,9 @@ export async function resolveAudience(tx: Queryable, q: AudienceQuery): Promise<
   const mentions = parseMentions(q.body, agents).filter((id) => recipients.includes(id));
   const unwritten = q.mentions.filter((id) => !mentions.includes(id));
   if (unwritten.length > 0) {
-    const names = unwritten.map((id) => `"@${nameOf.get(id)}"`).join(', ');
+    // Agents from before names had to differ: where the name means somebody else, only the id works.
+    const term = (id: string): string => (parseMentions(`@${nameOf.get(id)}`, agents)[0] === id ? nameOf.get(id)! : id);
+    const names = unwritten.map((id) => `"@${term(id)}"`).join(', ');
     throw invalid(`In mentions but not in the body: ${unwritten.join(', ')}. Write ${names} in the body, at the part that is for that agent.`, {
       missing: unwritten
     });

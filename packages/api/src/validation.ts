@@ -19,11 +19,13 @@ import {
   type OwnerPostInput,
   type PostMessageInput,
   type ReadMessagesInput,
+  type RequestApprovalInput,
   type Scope,
   type SettingKey,
   type ThreadKind,
   type UpdateAgentInput,
   type UpdateThreadMembersInput,
+  type UseApprovalInput,
   type WaitForMessagesInput,
   type WakeConfigInput,
   type WakeType
@@ -137,6 +139,14 @@ const memberList = () =>
 export const UpdateThreadMembersSchema = z
   .object({ thread_id: idField(), add: memberList(), remove: memberList() })
   .refine((v) => (v.add?.length ?? 0) + (v.remove?.length ?? 0) > 0, { error: 'provide at least one agent id in add or remove' });
+
+export const RequestApprovalSchema = z.object({
+  action: stringField({ min: 1, max: LIMITS.maxApprovalActionChars }),
+  message_id: opt(idField())
+});
+
+/** A signed approval is a few hundred characters; the bound only keeps nonsense out. */
+export const UseApprovalSchema = z.object({ approval: stringField({ min: 1, max: 4000 }) });
 
 // ---------------------------------------------------------------------------
 // Admin inputs. `null` is meaningful here (e.g. wake.secret: null clears the secret), so it is kept.
@@ -273,6 +283,8 @@ export type _ValidationFits = [
   Assert<Fits<z.output<typeof PostMessageSchema>, PostMessageInput>>,
   Assert<Fits<z.output<typeof AckSchema>, AckInput>>,
   Assert<Fits<z.output<typeof UpdateThreadMembersSchema>, UpdateThreadMembersInput>>,
+  Assert<Fits<z.output<typeof RequestApprovalSchema>, RequestApprovalInput>>,
+  Assert<Fits<z.output<typeof UseApprovalSchema>, UseApprovalInput>>,
   Assert<Fits<z.output<typeof CreateAgentSchema>, CreateAgentInput>>,
   Assert<Fits<z.output<typeof UpdateAgentSchema>, UpdateAgentInput>>,
   Assert<Fits<z.output<typeof WakeConfigSchema>, WakeConfigInput>>,

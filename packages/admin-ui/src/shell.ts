@@ -6,6 +6,7 @@ import {
   isMootError,
   resolveClientIp,
   type AdminContext,
+  type ApprovalAdmin,
   type CoreAdmin,
   type HealthService,
   type Logger,
@@ -29,6 +30,7 @@ export interface AdminUiDeps {
   settings: SettingsService;
   stats: StatsService;
   health: HealthService;
+  approvals: ApprovalAdmin;
 }
 
 const MAX_FORM_BYTES = 128 * 1024;

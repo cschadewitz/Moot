@@ -27,6 +27,13 @@ export const LIMITS = {
   threadMessagesPer24h: 50,
   /** Max idempotency key length. */
   maxIdempotencyKeyChars: 200,
+  /** Max characters of an action an agent asks its owner to approve. */
+  maxApprovalActionChars: 4000,
+  /** Undecided approval requests per agent. */
+  maxOpenApprovals: 20,
+  /** How long the owner has to decide, and how long an approval can then be used (ms). */
+  approvalRequestTtlMs: 72 * 60 * 60 * 1000,
+  approvalTtlMs: 24 * 60 * 60 * 1000,
   /** Max MCP Events subscriptions per agent. */
   maxSubscriptionsPerAgent: 5,
   /** Event subscription TTL bounds (ms). */

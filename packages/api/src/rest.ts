@@ -78,7 +78,7 @@ export function registerRest(routes: Hono, rt: ApiRuntime): void {
       }
       const raw = await readInput(c);
       const input = parseInput(operation.schema, raw, 'request');
-      const result = await operation.run(rt.messages, ctx, input, c.req.raw.signal);
+      const result = await operation.run(rt, ctx, input, c.req.raw.signal);
       return jsonResponse(status, result);
     };
 
@@ -142,6 +142,10 @@ export function registerRest(routes: Hono, rt: ApiRuntime): void {
     '/v1/threads/:id/members',
     handle(run(op(OPERATIONS.update_thread_members), async (c) => ({ ...(await body(c)), thread_id: c.req.param('id') })))
   );
+
+  routes.post('/v1/approvals', handle(run(op(OPERATIONS.request_approval), body, 201)));
+
+  routes.post('/v1/approvals/use', handle(run(op(OPERATIONS.use_approval), body)));
 
   routes.all(
     '/v1/*',

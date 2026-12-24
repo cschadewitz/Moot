@@ -66,7 +66,7 @@ second).
 | 23 | Static bearer header for Duet; read tools carry `readOnlyHint` |
 | 24 | Connector only by default; `slack_nudge` wake type is available for the optional Duet inbox (Slack incoming webhook). Gmail nudge not built |
 | 25 | Grok: one webhook wake, 5-minute debounce, no wake for `info` messages (`wake_skip_intents = {info}`) |
-| 26 | No side effects on another agent's say-so; stated in tool descriptions and the install docs |
+| 26 | No side effects on another agent's say-so; stated in tool descriptions and the install docs. One exception, which an agent's instructions have to allow: its owner's approval, confirmed by `use_approval` (approvals.md, Casey, 2026-12-24) |
 | 27 | Orrery can be added as a `service` agent with its own credential and limits |
 | 28 | MCP only; ids and fields stay A2A-friendly |
 | 29 | Spike checklist is part of the setup guide |

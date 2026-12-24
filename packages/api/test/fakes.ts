@@ -8,6 +8,7 @@ import {
   type AdminContext,
   type AdminListThreadsQuery,
   type AgentHealth,
+  type ApprovalService,
   type AdminThreadDetail,
   type AuditEntry,
   type AuditLog,
@@ -37,6 +38,8 @@ import {
   type PurgeResult,
   type ReadMessagesInput,
   type ReadMessagesResult,
+  type RequestApprovalInput,
+  type RequestApprovalResult,
   type RequestContext,
   type Scope,
   type SettingsChange,
@@ -49,6 +52,8 @@ import {
   type UpdateAgentInput,
   type UpdateThreadMembersInput,
   type UpdateThreadMembersResult,
+  type UseApprovalInput,
+  type UseApprovalResult,
   type WaitForMessagesInput,
   type WakeConfigInput,
   type WakeOutboxRow
@@ -201,6 +206,24 @@ export class FakeMessages extends Recorder implements MessageService {
   async updateThreadMembers(ctx: RequestContext, input: UpdateThreadMembersInput): Promise<UpdateThreadMembersResult> {
     this.rec('updateThreadMembers', ctx, input);
     return { thread_id: input.thread_id, members: ['grok', ...(input.add ?? [])], added: input.add ?? [], removed: input.remove ?? [] };
+  }
+}
+
+export class FakeApprovals extends Recorder implements ApprovalService {
+  async requestApproval(ctx: RequestContext, input: RequestApprovalInput): Promise<RequestApprovalResult> {
+    this.rec('requestApproval', ctx, input);
+    return {
+      approval_id: 'apr_01JABCDEFGHJKMNPQRSTVWXYZ0',
+      status: 'pending',
+      action: input.action,
+      owner: { id: 'casey', name: 'Casey' },
+      approve_url: 'http://localhost:8080/admin/approvals/apr_01JABCDEFGHJKMNPQRSTVWXYZ0',
+      expires_at: '2026-12-27T00:00:00.000Z'
+    };
+  }
+  async useApproval(ctx: RequestContext, input: UseApprovalInput): Promise<UseApprovalResult> {
+    this.rec('useApproval', ctx, input);
+    return { authorized: false, approval_id: 'apr_01JABCDEFGHJKMNPQRSTVWXYZ0', status: 'pending', reason: 'Your owner has not decided yet.' };
   }
 }
 
@@ -449,6 +472,7 @@ export interface Harness {
   config: MootConfig;
   messages: FakeMessages;
   events: FakeEvents;
+  approvals: FakeApprovals;
   audit: FakeAudit;
   staticVerifier: FakeVerifier;
   oauthVerifier: FakeVerifier;
@@ -465,6 +489,7 @@ export function makeHarness(configOverrides: Partial<MootConfig> = {}): Harness 
   const config = testConfig(configOverrides);
   const messages = new FakeMessages();
   const events = new FakeEvents();
+  const approvals = new FakeApprovals();
   const audit = new FakeAudit();
   const staticVerifier = new FakeVerifier('moot_sk_', PRINCIPALS);
   const oauthVerifier = new FakeVerifier('moot_at_', PRINCIPALS);
@@ -487,10 +512,11 @@ export function makeHarness(configOverrides: Partial<MootConfig> = {}): Harness 
     audit,
     messages,
     events,
+    approvals,
     verifiers: [staticVerifier, oauthVerifier],
     admin: { core, oauth, ingest, settings, stats, health }
   });
-  return { app: routes, config, messages, events, audit, staticVerifier, oauthVerifier, core, oauth, ingest, settings, stats, health, logged };
+  return { app: routes, config, messages, events, approvals, audit, staticVerifier, oauthVerifier, core, oauth, ingest, settings, stats, health, logged };
 }
 
 export interface JsonReply {

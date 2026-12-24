@@ -224,7 +224,7 @@ async function callTool(
 
   try {
     const input = parseInput(operation.schema, args ?? {}, `arguments for ${name}`);
-    const result = await operation.run(rt.messages, ctx, input, signal);
+    const result = await operation.run(rt, ctx, input, signal);
     return toolResult(id, result, false);
   } catch (e) {
     const { error, unexpected } = asMootError(e);

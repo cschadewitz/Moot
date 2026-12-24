@@ -1,6 +1,7 @@
-import type { AgentDirectory, AuditLog, CoreAdmin, Db, HealthService, Logger, Maintenance, MessageService, MootConfig, Notifier, SettingsService, SigningService, StatsService, TokenVerifier } from '@moot/shared';
+import type { AgentDirectory, ApprovalAdmin, ApprovalService, AuditLog, CoreAdmin, Db, HealthService, Logger, Maintenance, MessageService, MootConfig, Notifier, SettingsService, SigningService, StatsService, TokenVerifier } from '@moot/shared';
 import { createCoreAdmin } from './admin.js';
 import { createAgentDirectory } from './agents.js';
+import { createApprovals } from './approvals.js';
 import { createAuditLog } from './audit.js';
 import { createHealth } from './health.js';
 import { createMaintenance } from './maintenance.js';
@@ -30,6 +31,9 @@ export interface Core {
   health: HealthService;
   /** Statements signed with Moot's own key. */
   signing: SigningService;
+  approvals: ApprovalService;
+  /** Owner sign-in only: never expose it to the admin token. */
+  approvalAdmin: ApprovalAdmin;
 }
 
 /** Core mailbox: agents, credentials, threads, messages, limits, audit, owner alerts, retention. */
@@ -46,7 +50,8 @@ export function createCore(deps: CoreDeps): Core {
   const admin = createCoreAdmin(db, config, audit, maintenance, messages, settings);
   const stats = createStats(db);
   const health = createHealth(db, settings);
-  return { audit, notifier, agents, messages, staticTokens, admin, maintenance, settings, stats, health, signing };
+  const approvals = createApprovals({ db, config, audit, settings, signing });
+  return { audit, notifier, agents, messages, staticTokens, admin, maintenance, settings, stats, health, signing, approvals: approvals.service, approvalAdmin: approvals.admin };
 }
 
 export type { AdminAgentViewWithSecret } from './admin.js';

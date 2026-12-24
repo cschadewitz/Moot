@@ -17,7 +17,8 @@ Read in this order:
 9. [settings.md](settings.md): runtime settings, pause, the change log.
 10. [stats.md](stats.md): message statistics and agent health.
 11. [admin-ui.md](admin-ui.md): the owner's admin pages.
-12. [config.md](config.md): environment variables, process roles, health checks, container contract.
+12. [approvals.md](approvals.md): owner approvals passed through another agent.
+13. [config.md](config.md): environment variables, process roles, health checks, container contract.
 
 Code-level contract: `packages/shared/src` (types, errors, interfaces, crypto, webhook signing, config)
 and `packages/db` (Db implementation, migration runner, `createTestDb`).
@@ -27,7 +28,7 @@ and `packages/db` (Db implementation, migration runner, `createTestDb`).
 | Component | Package / dir | Owns | Depends on (interfaces only) |
 |---|---|---|---|
 | Shared contracts | `packages/shared`, `packages/db`, `contracts/` | Types, interfaces, crypto, shared schema `0001` | (lead) |
-| Core mailbox | `packages/core` | agents, credentials, threads, messages, deliveries, limits, hop/loop rules, secret scanning, audit, owner notifications, retention, static-token verifier, `CoreAdmin`, `SettingsService`, `StatsService`, `HealthService` | `Db` |
+| Core mailbox | `packages/core` | agents, credentials, threads, messages, deliveries, limits, hop/loop rules, secret scanning, audit, owner notifications, retention, static-token verifier, `CoreAdmin`, `SettingsService`, `StatsService`, `HealthService`, `ApprovalService`, `ApprovalAdmin` | `Db` |
 | OAuth server | `packages/oauth` | OAuth 2.1 AS (metadata, DCR, CIMD, authorize page + owner sign-in, token, revoke), OAuth token verifier, `OAuthClientAdmin`, `OwnerAuth` (sign-in for the admin pages), tables `0200-0299` | `Db`, `AuditLog`, `AgentDirectory`, `SettingsService` |
 | API | `packages/api` | `/mcp` (Streamable HTTP JSON-RPC, hand-written), `/v1/*` REST mirror, `/admin/v1/*`, bearer auth middleware, per-IP auth-failure limiter | `MessageService`, `EventsService`, `TokenVerifier[]`, `CoreAdmin`, `OAuthClientAdmin`, `IngestSourceAdmin`, `AuditLog` |
 | Admin pages | `packages/admin-ui` | `/admin` HTML pages for the owner | `OwnerAuth`, `CoreAdmin`, `SettingsService`, `StatsService`, `HealthService` |
@@ -50,11 +51,11 @@ const oauth = createOAuth({ db, config, logger, audit: core.audit, agents: core.
 const delivery = createDelivery({ db, config, logger, audit: core.audit, agents: core.agents, notifier: core.notifier, settings: core.settings });
 const ingest = createIngest({ db, config, logger, audit: core.audit, agents: core.agents, messages: core.messages });
 const api = createApi({
-  config, logger, audit: core.audit, messages: core.messages, events: delivery.events,
+  config, logger, audit: core.audit, messages: core.messages, approvals: core.approvals, events: delivery.events,
   verifiers: [core.staticTokens, oauth.tokens],
   admin: { core: core.admin, oauth: oauth.clients, ingest: ingest.sources, settings: core.settings, stats: core.stats, health: core.health }
 });
-const adminUi = createAdminUi({ config, logger, owner: oauth.owner, core: core.admin, oauth: oauth.clients, settings: core.settings, stats: core.stats, health: core.health }); // @moot/admin-ui
+const adminUi = createAdminUi({ config, logger, owner: oauth.owner, core: core.admin, oauth: oauth.clients, settings: core.settings, stats: core.stats, health: core.health, approvals: core.approvalAdmin }); // @moot/admin-ui
 app.route('/', oauth.routes);   // /.well-known/oauth-*, /oauth/*
 app.route('/', api.routes);     // /mcp, /v1/*, /admin/v1/*
 app.route('/', adminUi.routes); // /admin, /admin/*
@@ -72,6 +73,7 @@ export interface Core {
   audit: AuditLog; notifier: Notifier; agents: AgentDirectory; messages: MessageService;
   staticTokens: TokenVerifier; admin: CoreAdmin; maintenance: Maintenance;
   settings: SettingsService; stats: StatsService; health: HealthService;
+  approvals: ApprovalService; approvalAdmin: ApprovalAdmin;
 }
 export function createCore(deps: CoreDeps): Core;
 
@@ -109,7 +111,7 @@ export function createIngest(deps: IngestDeps): IngestModule;
 
 // @moot/api
 export interface ApiDeps {
-  config: MootConfig; logger: Logger; audit: AuditLog; messages: MessageService; events: EventsService;
+  config: MootConfig; logger: Logger; audit: AuditLog; messages: MessageService; approvals: ApprovalService; events: EventsService;
   verifiers: TokenVerifier[];
   admin: { core: CoreAdmin; oauth: OAuthClientAdmin; ingest: IngestSourceAdmin; settings: SettingsService; stats: StatsService; health: HealthService };
 }
@@ -157,9 +159,9 @@ Every component records its own actions through `AuditLog.record`. Action names:
 
 | Area | Actions |
 |---|---|
-| core | `agents.list`, `messages.post`, `messages.read`, `messages.wait`, `messages.ack`, `threads.list`, `threads.members`, `thread.closed`, `auth.static_ok` (not recorded per call; last_used only), `auth.revoked_token`, `notify.owner` |
+| core | `agents.list`, `messages.post`, `messages.read`, `messages.wait`, `messages.ack`, `threads.list`, `threads.members`, `approvals.request`, `approvals.use` (error = the status when refused), `thread.closed`, `auth.static_ok` (not recorded per call; last_used only), `auth.revoked_token`, `notify.owner` |
 | api | `auth.failed` (no agent; target = token prefix shape only, e.g. `moot_sk_`), `auth.insufficient_scope` |
-| admin (core/oauth/ingest) | `admin.<object>.<verb>`, e.g. `admin.agent.create`, `admin.credential.revoke`, `admin.oauth_client.bind`, `admin.oauth_client.disconnect`, `admin.ingest_source.create`, `admin.purge` |
+| admin (core/oauth/ingest) | `admin.<object>.<verb>`, e.g. `admin.agent.create`, `admin.approval.approve`, `admin.credential.revoke`, `admin.oauth_client.bind`, `admin.oauth_client.disconnect`, `admin.ingest_source.create`, `admin.purge` |
 | oauth | `oauth.register`, `oauth.authorize`, `oauth.owner_login`, `oauth.token`, `oauth.refresh`, `oauth.refresh_reuse`, `oauth.revoke` |
 | delivery | `events.subscribe`, `events.unsubscribe`, `events.verify`, `wake.sent`, `wake.failed`, `wake.dead`, `wake.skipped`, `wake.fire` (target = Claude session URL) |
 | ingest | `ingest.accepted`, `ingest.rejected` (error = reason) |

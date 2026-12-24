@@ -254,6 +254,45 @@ export interface ListThreadsResult {
 }
 
 // ---------------------------------------------------------------------------
+// Owner approvals (contracts/approvals.md)
+// ---------------------------------------------------------------------------
+
+/** `expired` is worked out from the time; the others are stored. */
+export type ApprovalStatus = 'pending' | 'approved' | 'denied' | 'withdrawn' | 'used' | 'expired';
+
+export interface RequestApprovalInput {
+  /** Exactly what the caller will do if its owner approves. */
+  action: string;
+  /** The message that asked for it, if any. The caller must have received it. */
+  message_id?: string;
+}
+export interface RequestApprovalResult {
+  approval_id: string;
+  status: 'pending';
+  action: string;
+  owner: { id: string; name: string };
+  /** Page where the owner decides. */
+  approve_url: string;
+  expires_at: string;
+}
+export interface UseApprovalInput {
+  /** The signed approval, or its id. */
+  approval: string;
+}
+export interface UseApprovalResult {
+  /** True exactly once per approval. Only then may the caller act. */
+  authorized: boolean;
+  approval_id: string;
+  status: ApprovalStatus;
+  /** The approved action as the caller wrote it. Only when authorized. */
+  action?: string;
+  approved_by?: { id: string; name: string };
+  approved_at?: string;
+  /** Why not, when authorized is false. */
+  reason?: string;
+}
+
+// ---------------------------------------------------------------------------
 // Owner notifications (design Q10)
 // ---------------------------------------------------------------------------
 

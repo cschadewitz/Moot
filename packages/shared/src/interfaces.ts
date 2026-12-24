@@ -8,6 +8,7 @@ import type { JwkSet, ProofType } from './proofs.js';
 import type {
   AckInput,
   AckResult,
+  ApprovalStatus,
   Agent,
   AuditEntry,
   Intent,
@@ -21,6 +22,8 @@ import type {
   Principal,
   ReadMessagesInput,
   ReadMessagesResult,
+  RequestApprovalInput,
+  RequestApprovalResult,
   RequestContext,
   Scope,
   ThreadKind,
@@ -28,6 +31,8 @@ import type {
   ThreadView,
   UpdateThreadMembersInput,
   UpdateThreadMembersResult,
+  UseApprovalInput,
+  UseApprovalResult,
   WaitForMessagesInput,
   WakeType,
   AgentKind,
@@ -116,6 +121,14 @@ export interface MessageService {
    * creator or a human may remove others. Adding posts a short note from `moot` that wakes nobody.
    */
   updateThreadMembers(ctx: RequestContext, input: UpdateThreadMembersInput): Promise<UpdateThreadMembersResult>;
+}
+
+/** Owner approvals, the agents' side (implemented by @moot/core). See contracts/approvals.md. */
+export interface ApprovalService {
+  /** Ask the caller's owner to approve one action. The same open request is returned when asked again. */
+  requestApproval(ctx: RequestContext, input: RequestApprovalInput): Promise<RequestApprovalResult>;
+  /** Check an approval of the caller's own request and spend it. */
+  useApproval(ctx: RequestContext, input: UseApprovalInput): Promise<UseApprovalResult>;
 }
 
 /** Runtime settings (implemented by @moot/core). See contracts/settings.md. */
@@ -307,6 +320,36 @@ export interface OwnerPostInput {
   /** As in PostMessageInput. */
   mentions?: string[];
   idempotency_key?: string;
+}
+
+export interface ApprovalView {
+  id: string;
+  /** The agent that asked, and the only one that can use the approval. */
+  agent: { id: string; name: string };
+  owner: { id: string; name: string };
+  action: string;
+  /** The message that asked for the action, from Moot's records. */
+  asked_in: { message_id: string; thread_id: string; from: { id: string; name: string } } | null;
+  status: ApprovalStatus;
+  created_at: string;
+  expires_at: string;
+  decided_at: string | null;
+  used_at: string | null;
+  /** The signed approval to pass on, while it can be used. */
+  token: string | null;
+}
+
+/**
+ * The owner's side. Deciding needs an owner sign-in (AdminContext.actor "owner:..."): never expose it to the admin
+ * token or to an agent's credential.
+ */
+export interface ApprovalAdmin {
+  /** Newest first. `open`: undecided, or approved and not used yet. */
+  list(ctx: AdminContext, q: { open: boolean; limit?: number }): Promise<ApprovalView[]>;
+  get(ctx: AdminContext, id: string): Promise<ApprovalView>;
+  decide(ctx: AdminContext, id: string, decision: 'approve' | 'deny'): Promise<ApprovalView>;
+  /** Take back an approval that has not been used. */
+  withdraw(ctx: AdminContext, id: string): Promise<ApprovalView>;
 }
 
 export interface CoreAdmin {

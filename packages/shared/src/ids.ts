@@ -9,6 +9,7 @@ export const newThreadId = (): string => `thr_${ulid()}`;
 export const newCredentialId = (): string => `cred_${ulid()}`;
 export const newIngestSourceId = (): string => `ing_${ulid()}`;
 export const newOAuthClientId = (): string => `mcl_${ulid()}`;
+export const newApprovalId = (): string => `apr_${ulid()}`;
 export const newRequestId = (): string => `req_${ulid()}`;
 
 // No 0, 1, i, l, o or u: people read these IDs out and type them in @mentions.

@@ -22,7 +22,7 @@ export function fakeOwner(method: 'github' | 'password' | null = 'password'): Ow
 }
 
 /** The admin pages with fake services: pass only the methods the test uses. */
-export function ui(over: { [K in 'core' | 'oauth' | 'settings' | 'stats' | 'health']?: Partial<AdminUiDeps[K]> } & { owner?: OwnerAuth } = {}): {
+export function ui(over: { [K in 'core' | 'oauth' | 'settings' | 'stats' | 'health' | 'approvals']?: Partial<AdminUiDeps[K]> } & { owner?: OwnerAuth } = {}): {
   app: Hono;
   get(path: string, init?: { signedOut?: boolean }): Promise<Response>;
   post(path: string, fields?: Record<string, string>, init?: { signedOut?: boolean; headers?: Record<string, string> }): Promise<Response>;
@@ -35,7 +35,8 @@ export function ui(over: { [K in 'core' | 'oauth' | 'settings' | 'stats' | 'heal
     oauth: over.oauth ?? {},
     settings: over.settings ?? {},
     stats: over.stats ?? {},
-    health: over.health ?? {}
+    health: over.health ?? {},
+    approvals: over.approvals ?? {}
   } as AdminUiDeps;
   const app = new Hono();
   app.route('/', createAdminUi(deps).routes);

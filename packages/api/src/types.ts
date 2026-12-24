@@ -1,5 +1,6 @@
 import type { Hono } from 'hono';
 import type {
+  ApprovalService,
   AuditLog,
   CoreAdmin,
   EventsService,
@@ -21,6 +22,7 @@ export interface ApiDeps {
   logger: Logger;
   audit: AuditLog;
   messages: MessageService;
+  approvals: ApprovalService;
   events: EventsService;
   verifiers: TokenVerifier[];
   admin: { core: CoreAdmin; oauth: OAuthClientAdmin; ingest: IngestSourceAdmin; settings: SettingsService; stats: StatsService; health: HealthService };

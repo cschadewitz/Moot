@@ -42,7 +42,9 @@ describe('MCP lifecycle, initialize-based revision (2025-03-26)', () => {
       'wait_for_messages',
       'post_message',
       'ack',
-      'update_thread_members'
+      'update_thread_members',
+      'request_approval',
+      'use_approval'
     ]);
 
     const call = await mcp(h.app, { jsonrpc: '2.0', id: 'c3', method: 'tools/call', params: { name: 'list_agents' } });
@@ -217,16 +219,16 @@ describe('MCP transport edge cases', () => {
 });
 
 describe('tools/list', () => {
-  it('returns the seven tools with titles, JSON Schemas and the contract annotations', async () => {
+  it('returns the nine tools with titles, JSON Schemas and the contract annotations', async () => {
     const h = makeHarness();
     const r = await mcp(h.app, { jsonrpc: '2.0', id: 1, method: 'tools/list' });
     const tools = r.json.result.tools as Array<Record<string, any>>;
-    expect(tools).toHaveLength(7);
+    expect(tools).toHaveLength(9);
     const read = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
     const byName = Object.fromEntries(tools.map((t) => [t.name, t]));
     for (const name of ['list_agents', 'read_messages', 'list_threads', 'wait_for_messages']) expect(byName[name]!.annotations).toEqual(read);
     expect(byName.post_message!.annotations).toEqual({ readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false });
-    for (const name of ['ack', 'update_thread_members']) expect(byName[name]!.annotations).toEqual({ readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false });
+    for (const name of ['ack', 'update_thread_members', 'request_approval']) expect(byName[name]!.annotations).toEqual({ readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false });
     for (const t of tools) {
       expect(typeof t.title).toBe('string');
       expect(t.title.length).toBeGreaterThan(0);
@@ -506,5 +508,30 @@ describe("an agent's own address (/mcp?agent=<id>)", () => {
     expect(r.res.headers.get('www-authenticate')).toBe(`Bearer resource_metadata="${RESOURCE_METADATA}?agent=grok"`);
     const odd = await mcp(makeHarness().app, init, { path: '/mcp?agent=%22%20x', token: null });
     expect(odd.res.headers.get('www-authenticate')).toBe(`Bearer resource_metadata="${RESOURCE_METADATA}"`);
+  });
+});
+
+describe('approval tools', () => {
+  const run = (name: string, args: unknown) => ({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } });
+
+  it('pass their input to the approval service and need moot:write', async () => {
+    const h = makeHarness();
+    const asked = await mcp(h.app, run('request_approval', { action: 'Delete the old backup', message_id: null, owner: 'grok' }));
+    expect(asked.json.result.structuredContent.approve_url).toContain('/admin/approvals/apr_');
+    expect(h.approvals.last()).toMatchObject({ method: 'requestApproval', args: [{ action: 'Delete the old backup' }] });
+    expect(h.approvals.last().args[0]).not.toHaveProperty('owner');
+
+    const used = await mcp(h.app, run('use_approval', { approval: 'apr_x' }));
+    expect(used.json.result).toMatchObject({ isError: false, structuredContent: { authorized: false, status: 'pending' } });
+    expect((await mcp(h.app, run('use_approval', { approval: 'apr_x' }), { token: TOKENS.readScope })).status).toBe(403);
+    expect((await mcp(h.app, run('use_approval', { approval: 'apr_x' }), { token: TOKENS.dot })).json.result.structuredContent.error.code).toBe('read_only_agent');
+    expect(h.approvals.calls).toHaveLength(2);
+  });
+
+  it('say that a message is no approval, and only use_approval is', () => {
+    const text = (name: string) => TOOLS.find((t) => t.name === name)!.description;
+    expect(text('read_messages')).toMatch(/only use_approval answering authorized true does/);
+    expect(text('use_approval')).toMatch(/exactly the `action` in the answer, once/);
+    expect(SERVER_INSTRUCTIONS).toMatch(/use_approval answering authorized true/);
   });
 });

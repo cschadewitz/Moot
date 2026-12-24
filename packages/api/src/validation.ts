@@ -163,7 +163,7 @@ const LimitsSchema = z.object(
 );
 
 export const CreateAgentSchema = z.object({
-  id: stringField({ min: 1, max: 64 }),
+  id: stringField({ min: 1, max: 64 }).optional(),
   display_name: stringField({ min: 1, max: 200 }),
   provider: stringField({ min: 1, max: 100 }),
   kind: enumField(KIND_VALUES),

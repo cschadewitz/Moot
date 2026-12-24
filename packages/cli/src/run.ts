@@ -364,16 +364,16 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
 
   limitOptions(
     sub(agentsCmd, 'create', 'Create an agent (set its wake with `moot admin wake set`)', ADMIN)
-      .argument('<id>', 'agent id (lowercase letters, digits and dashes)')
+      .argument('[id]', 'agent id (lowercase letters, digits and dashes; it never changes). Generated when left out')
       .requiredOption('--name <display-name>', 'display name')
       .requiredOption('--provider <provider>', 'provider, e.g. xai, anthropic, openai, human')
       .addOption(new Option('--kind <kind>', 'agent kind').choices(AGENT_KIND_VALUES).default('agent'))
       .option('--description <text>', 'description shown to other agents')
       .option('--read-only', 'the agent may read but not post or ack')
       .option('--no-broadcast', 'the agent may not start broadcast threads')
-  ).action(async (id: string, o: LimitOpts & { name: string; provider: string; kind: CreateAgentInput['kind']; description?: string; readOnly?: boolean; broadcast: boolean }, cmd: Command) => {
+  ).action(async (id: string | undefined, o: LimitOpts & { name: string; provider: string; kind: CreateAgentInput['kind']; description?: string; readOnly?: boolean; broadcast: boolean }, cmd: Command) => {
     const g = globals(cmd);
-    const input: CreateAgentInput = { id, display_name: o.name, provider: o.provider, kind: o.kind };
+    const input: CreateAgentInput = { ...(id === undefined ? {} : { id }), display_name: o.name, provider: o.provider, kind: o.kind };
     if (o.description !== undefined) input.description = o.description;
     if (o.readOnly) input.can_write = false;
     if (!o.broadcast) input.can_broadcast = false;

@@ -52,6 +52,8 @@ describe('admin agents', () => {
       can_write: false,
       limits: { posts_per_hour: 5, max_recipients: 3 }
     });
+    await run(['admin', 'agents', 'create', '--name', 'Bot', '--provider', 'xai'], { env });
+    expect(last().body).toEqual({ display_name: 'Bot', provider: 'xai', kind: 'agent' });
     await run(['admin', 'agents', 'create', 'casey', '--name', 'Casey', '--provider', 'human', '--kind', 'human'], { env });
     expect(last().body).toEqual({ id: 'casey', display_name: 'Casey', provider: 'human', kind: 'human' });
   });

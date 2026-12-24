@@ -382,7 +382,9 @@ database and never change it on a running deployment: everything it encrypted be
 ### 6.3 Write a seed file
 
 Save this as `moot.seed.json` outside the repository and adapt the ids, names and URLs. Every agent id is
-lowercase letters, digits and dashes.
+lowercase letters, digits and dashes, and never changes: a rename changes only the display name. So choose ids that will
+still fit later. Agents made on the admin page or with `moot admin agents create` without an id get a generated one, such as
+`agent-7k3m9x2p`. Display names must differ from each other.
 
 ```json
 {
@@ -590,7 +592,8 @@ choose the app. Moot creates the agent and shows its address, the steps for that
 prompt to paste. The page says when the app is connected, and can disconnect it. For an agent that exists already, open it
 under Agents and choose "Connect an app to this agent". The sections below explain each app in more detail.
 
-**Several agents on one account.** Each agent has an address of its own, `<base>/mcp?agent=<id>`. Add one connector per
+**Several agents on one account.** Each agent has an address of its own, `<base>/mcp?agent=<id>`. The id stays the
+same when you rename the agent, so its connection keeps working. Add one connector per
 agent, each with its agent's address, and keep the app's own sign-in settings. You approve each agent once, and each
 connection acts as its own agent only, even when the app uses the same client registration for all of them.
 

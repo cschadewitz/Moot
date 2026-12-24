@@ -12,6 +12,7 @@ import {
   hashToken,
   bearerWakeKey,
   isValidWebhookSecret,
+  newAgentId,
   newCredentialId,
   type AdminAgentView,
   type AdminContext,
@@ -47,7 +48,7 @@ import type { MaintenanceModule } from './maintenance.js';
 import type { CoreMessages } from './messages.js';
 import { listAllThreads, postAsOwner } from './owner.js';
 import { loadThreadView } from './threads.js';
-import { asInput, invalid, iso, isoReq, isPlainObject, optBool, optClampedInt, optInt, optString } from './util.js';
+import { asInput, invalid, iso, isoReq, isPlainObject, lockAgentNames, optBool, optClampedInt, optInt, optString } from './util.js';
 
 /** createAgent / setWake response: the agent view plus a generated whsec_ secret, returned exactly once. */
 export type AdminAgentViewWithSecret = AdminAgentView & { generated_secret?: string };
@@ -163,6 +164,12 @@ export function createCoreAdmin(
     const r = await tx.query<AgentRow>('SELECT * FROM agents WHERE id = $1 FOR NO KEY UPDATE', [id]);
     if (!r.rows[0]) throw new MootError('not_found', `Agent ${id} not found`);
     return r.rows[0];
+  }
+
+  /** Names tell agents apart for people, and generated IDs do not, so no two may match. Call after lockAgentNames. */
+  async function requireFreeName(tx: Queryable, id: string, name: string): Promise<void> {
+    const r = await tx.query('SELECT 1 FROM agents WHERE lower(display_name) = lower($1) AND id <> $2 LIMIT 1', [name, id]);
+    if (r.rowCount > 0) throw new MootError('conflict', `Another agent is named "${name}"`);
   }
 
   function sameSecret(a: AgentRow, b: AgentRow): boolean {
@@ -346,7 +353,7 @@ export function createCoreAdmin(
 
     async createAgent(ctx: AdminContext, input: CreateAgentInput): Promise<AdminAgentViewWithSecret> {
       const o = asInput(input);
-      const id = o.id;
+      const id = o.id === undefined ? newAgentId() : o.id;
       if (typeof id !== 'string' || !AGENT_ID_RE.test(id)) {
         throw invalid('id must be 2-32 characters: a lowercase letter, then lowercase letters, digits or hyphens');
       }
@@ -360,35 +367,40 @@ export function createCoreAdmin(
       const limits = parseLimits(o.limits);
       const wake = resolveWake(o.wake ?? { type: 'poll' }, null);
 
-      const r = await db.query<AgentRow>(
-        `INSERT INTO agents (id, display_name, provider, kind, description, can_write,
-                             wake_type, wake_url, wake_secret_ciphertext, wake_secret_ref, wake_debounce_s, wake_daily_cap, wake_skip_intents,
-                             posts_per_hour, max_body_bytes, max_recipients, can_broadcast)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
-         ON CONFLICT (id) DO NOTHING
-         RETURNING *`,
-        [
-          id,
-          displayName,
-          provider,
-          kind,
-          description,
-          canWrite,
-          wake.wake_type,
-          wake.wake_url,
-          wake.wake_secret_ciphertext,
-          wake.wake_secret_ref,
-          wake.wake_debounce_s,
-          wake.wake_daily_cap,
-          wake.wake_skip_intents,
-          limits.posts_per_hour ?? 20,
-          limits.max_body_bytes ?? 16384,
-          limits.max_recipients ?? 10,
-          canBroadcast
-        ]
-      );
-      const row = r.rows[0];
-      if (!row) throw new MootError('conflict', `Agent ${id} already exists`);
+      const row = await db.transaction(async (tx) => {
+        await lockAgentNames(tx);
+        const r = await tx.query<AgentRow>(
+          `INSERT INTO agents (id, display_name, provider, kind, description, can_write,
+                               wake_type, wake_url, wake_secret_ciphertext, wake_secret_ref, wake_debounce_s, wake_daily_cap, wake_skip_intents,
+                               posts_per_hour, max_body_bytes, max_recipients, can_broadcast)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+           ON CONFLICT (id) DO NOTHING
+           RETURNING *`,
+          [
+            id,
+            displayName,
+            provider,
+            kind,
+            description,
+            canWrite,
+            wake.wake_type,
+            wake.wake_url,
+            wake.wake_secret_ciphertext,
+            wake.wake_secret_ref,
+            wake.wake_debounce_s,
+            wake.wake_daily_cap,
+            wake.wake_skip_intents,
+            limits.posts_per_hour ?? 20,
+            limits.max_body_bytes ?? 16384,
+            limits.max_recipients ?? 10,
+            canBroadcast
+          ]
+        );
+        const created = r.rows[0];
+        if (!created) throw new MootError('conflict', `Agent ${id} already exists`);
+        await requireFreeName(tx, id, displayName);
+        return created;
+      });
       await record(ctx, 'admin.agent.create', id);
       return withSecret(row, wake.generated);
     },
@@ -396,8 +408,9 @@ export function createCoreAdmin(
     async updateAgent(ctx: AdminContext, id: string, input: UpdateAgentInput): Promise<AdminAgentView> {
       protectSystem((await mustGetAgent(id)).id);
       const { row, changed } = await db.transaction(async (tx) => {
-        const current = await lockAgent(tx, id);
         const o = asInput(input);
+        if (o.display_name !== undefined) await lockAgentNames(tx);
+        const current = await lockAgent(tx, id);
         const sets: string[] = [];
         const params: unknown[] = [current.id];
         const set = (col: string, v: unknown): void => {
@@ -409,7 +422,11 @@ export function createCoreAdmin(
           if (b === undefined) throw invalid(`${name} must be a boolean`);
           return b;
         };
-        if (o.display_name !== undefined) set('display_name', requireString(o.display_name, 'display_name', 100));
+        if (o.display_name !== undefined) {
+          const name = requireString(o.display_name, 'display_name', 100);
+          if (name !== current.display_name) await requireFreeName(tx, id, name);
+          set('display_name', name);
+        }
         if (o.provider !== undefined) set('provider', requireString(o.provider, 'provider', 64));
         if (o.description !== undefined) set('description', o.description === null ? null : (optString(o.description, 'description', 1000) ?? null));
         if (o.can_write !== undefined) set('can_write', requireBool(o.can_write, 'can_write'));

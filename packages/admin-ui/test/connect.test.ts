@@ -1,6 +1,5 @@
 import { MootError, type AdminAgentView, type CreateAgentInput, type OAuthClientView } from '@moot/shared';
 import { describe, expect, it } from 'vitest';
-import { idFromName } from '../src/pages/connect.js';
 import { ui } from './helpers.js';
 
 const agent = (over: Partial<AdminAgentView> = {}): AdminAgentView =>
@@ -19,32 +18,22 @@ const client = (over: Partial<OAuthClientView> = {}): OAuthClientView => ({
 const page = (a: AdminAgentView, clients: OAuthClientView[] = []) =>
   ui({ core: { getAgent: async () => a }, oauth: { listClients: async () => clients } });
 
-describe('idFromName', () => {
-  it.each([
-    ['Moot Project Coordinator', 'moot-project-coordinator'],
-    ['  Café #2! ', 'cafe-2'],
-    ['3rd agent', 'rd-agent'],
-    ['日本', ''],
-    ['A very long name that would not fit in an ID', 'a-very-long-name-that-would-not']
-  ])('%s', (name, id) => expect(idFromName(name)).toBe(id));
-});
-
 describe('creating an agent', () => {
   it('creates it for the chosen app and goes on to the steps', async () => {
     const created: CreateAgentInput[] = [];
-    const h = ui({ core: { createAgent: async (_c, input) => (created.push(input), agent()) } });
+    const h = ui({ core: { createAgent: async (_c, input) => (created.push(input), agent({ id: 'agent-7k3m9x2p' })) } });
     expect(await (await h.get('/admin/connect')).text()).toContain('value="claude" checked');
-    const res = await h.post('/admin/connect', { name: 'Release Bot', id: '', app: 'chatgpt' });
+    const res = await h.post('/admin/connect', { name: 'Release Bot', app: 'chatgpt' });
     expect(res.status).toBe(303);
-    expect(res.headers.get('location')).toMatch(/^\/admin\/connect\/release-bot\?app=chatgpt&ok=/);
-    expect(created).toEqual([{ id: 'release-bot', display_name: 'Release Bot', provider: 'openai', kind: 'agent', wake: { type: 'events' } }]);
+    expect(res.headers.get('location')).toMatch(/^\/admin\/connect\/agent-7k3m9x2p\?app=chatgpt&ok=/);
+    expect(created).toEqual([{ display_name: 'Release Bot', provider: 'openai', kind: 'agent', wake: { type: 'events' } }]);
   });
 
   it('keeps what was entered when it is refused', async () => {
     const h = ui({
       core: {
         createAgent: async () => {
-          throw new MootError('conflict', 'Agent duet already exists');
+          throw new MootError('conflict', 'Another agent is named Duet "2"');
         }
       }
     });
@@ -53,11 +42,10 @@ describe('creating an agent', () => {
       expect(to).toMatch(/^\/admin\/connect\?/);
       return (await h.get(to)).text();
     };
-    const taken = await refused({ name: 'Duet "2"', id: 'duet', app: 'grok' });
-    expect(taken).toContain('Agent duet already exists');
+    const taken = await refused({ name: 'Duet "2"', app: 'grok' });
+    expect(taken).toContain('Another agent is named');
     expect(taken).toContain('value="Duet &quot;2&quot;"');
     expect(taken).toContain('value="grok" checked');
-    expect(await refused({ name: '日本', app: 'claude' })).toContain('Enter an ID');
     expect(await refused({ name: '', app: 'claude' })).toContain('Enter a name');
     expect(await refused({ name: 'X', app: 'nope' })).toContain('Choose an app');
   });

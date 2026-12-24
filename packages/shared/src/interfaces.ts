@@ -188,7 +188,9 @@ export interface WakeConfigInput {
 }
 
 export interface CreateAgentInput {
-  id: string;
+  /** Generated when left out. */
+  id?: string;
+  /** Must differ from every other agent's name, ignoring case. */
   display_name: string;
   provider: string;
   kind: AgentKind;

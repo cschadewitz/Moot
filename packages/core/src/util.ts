@@ -92,7 +92,9 @@ export const LOCK = {
   /** Global message insert serialization so commit order equals seq order: (LOCK.seq, 0). */
   seq: 72742,
   /** Settings against the writes that depend on them: (LOCK.settings, 0). Shared by writes, exclusive for a change. */
-  settings: 72743
+  settings: 72743,
+  /** Checking and saving a display name: (LOCK.agentNames, 0). Taken before the agent row. */
+  agentNames: 72744
 } as const;
 
 export async function lockSender(tx: Queryable, agentId: string): Promise<void> {
@@ -126,4 +128,9 @@ export function errorCode(err: unknown): string {
 
 export function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
+}
+
+/** Taken before a display name is checked and saved, so that two agents cannot get the same one at once. */
+export async function lockAgentNames(tx: Queryable): Promise<void> {
+  await tx.query('SELECT pg_advisory_xact_lock($1::int, 0)', [LOCK.agentNames]);
 }

@@ -23,6 +23,10 @@ main:has(.threads-page) h1 { overflow-wrap: anywhere; }
 .threads-message details { font-size: 0.9rem; } .threads-message summary { cursor: pointer; }
 .threads-message td { overflow-wrap: normal; } .threads-message td time { white-space: nowrap; }
 .threads-text { white-space: pre-wrap; margin: 0.75rem 0; }
+.mentions-list { list-style: none; margin: 0.25rem 0 0; padding: 0.25rem; max-width: 32rem; max-height: 15rem; overflow-y: auto; border: 1px solid var(--line); border-radius: 6px; background: Canvas; }
+.mentions-list li { padding: 0.4rem 0.5rem; border-radius: 4px; cursor: pointer; overflow-wrap: anywhere; } .mentions-list li:hover { background: var(--card); }
+.mentions-list li[aria-selected=true] { background: var(--card); outline: 2px solid var(--accent); outline-offset: -2px; }
+.mentions-status { margin: 0.4rem 0 0; font-weight: 600; }
 .threads-text mark { background: none; color: inherit; font-weight: 700; text-decoration: underline 2px var(--accent); text-underline-offset: 0.2em; }
 .threads-members { list-style: none; margin: 0 0 0.75rem; padding: 0; }
 .threads-members li { display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; padding: 0.3rem 0; overflow-wrap: anywhere; }
@@ -41,7 +45,13 @@ const bodyOf = (form: URLSearchParams): string => (form.get('body') ?? '').repla
  */
 function idempotencyKey(form: URLSearchParams): string {
   const fields = ['once', 'kind', 'subject', 'body'].map((k) => form.get(k));
-  return `admin-${hashToken(JSON.stringify([...fields, form.getAll('to')]))}`;
+  return `admin-${hashToken(JSON.stringify([...fields, form.getAll('to'), form.getAll('mentions')]))}`;
+}
+
+/** Ids that the script on the page found for the @names in the text. The server looks for names itself too. */
+function mentionsOf(form: URLSearchParams): Pick<OwnerPostInput, 'mentions'> {
+  const mentions = form.getAll('mentions').filter(Boolean);
+  return mentions.length > 0 ? { mentions } : {};
 }
 
 function sentNotice(r: PostMessageResult, agents: Agents, wakesNobody: boolean): string {
@@ -67,14 +77,14 @@ export const threadsPage: AdminPage = {
       const [agents, s] = await Promise.all([core.listAgents(r.actx), settings.get()]);
       const to = r.c.req.queries('to') ?? [];
       const subject = r.query('subject') ?? '';
-      return { title: 'Start a thread', body: newBody({ kind: parseKind(r.query('kind')), to, subject, agents: agentMap(agents), settings: s, csrf: r.session.csrf }) };
+      return { title: 'Start a thread', mentions: true, body: newBody({ kind: parseKind(r.query('kind')), to, subject, agents: agentMap(agents), settings: s, csrf: r.session.csrf }) };
     });
 
     router.post(
       '/admin/threads/new',
       async (r) => {
         const kind = parseKind(r.form.get('kind'));
-        const input: OwnerPostInput = { thread_kind: kind, body: bodyOf(r.form), idempotency_key: idempotencyKey(r.form) };
+        const input: OwnerPostInput = { thread_kind: kind, body: bodyOf(r.form), idempotency_key: idempotencyKey(r.form), ...mentionsOf(r.form) };
         if (kind !== 'broadcast') input.to = r.form.getAll('to');
         const subject = r.form.get('subject')?.trim();
         if (subject) input.subject = subject;
@@ -98,6 +108,7 @@ export const threadsPage: AdminPage = {
       const [detail, agents, s] = await Promise.all([core.getThread(r.actx, r.param('id')), core.listAgents(r.actx), settings.get()]);
       return {
         title: subjectOf(detail.thread),
+        mentions: true,
         body: detailBody({ detail, agents: agentMap(agents), settings: s, csrf: r.session.csrf, upTo: r.query('upto') })
       };
     });
@@ -106,7 +117,7 @@ export const threadsPage: AdminPage = {
       '/admin/threads/:id/reply',
       async (r) => {
         const agents = agentMap(await core.listAgents(r.actx));
-        const sent = await core.postAsOwner(r.actx, { thread_id: r.param('id'), body: bodyOf(r.form), idempotency_key: idempotencyKey(r.form) });
+        const sent = await core.postAsOwner(r.actx, { thread_id: r.param('id'), body: bodyOf(r.form), idempotency_key: idempotencyKey(r.form), ...mentionsOf(r.form) });
         return { to: threadPath(sent.thread_id), notice: sentNotice(sent, agents, sent.thread_kind === 'group') };
       },
       { errorTo: thread }

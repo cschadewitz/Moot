@@ -271,19 +271,10 @@ describe('authorization code flow', () => {
 
     const right = await postAuthorize(h, { ...params, action: 'approve', csrf, agent_id: 'duet' }, cookie);
     expect(right.status).toBe(302);
-    expect(await boundTo(client_id)).toBe('duet');
     expect(await codes(client_id)).toBe(1);
-
-    // The client is now duet's. An address for orrery is refused on the page and on approval; nothing changes.
-    const other = { ...params, resource: 'http://localhost:8080/mcp?agent=orrery' };
-    const page = await getAuthorize(h, other, cookie);
-    expect(page.status).toBe(409);
-    expect(await page.text()).toContain('already bound to agent');
-    for (const agent of [{}, { agent_id: 'duet' }, { agent_id: 'orrery' }] as Array<Record<string, string>>) {
-      expect((await postAuthorize(h, { ...other, action: 'approve', csrf, ...agent }, cookie)).status).toBe(409);
-    }
-    expect(await boundTo(client_id)).toBe('duet');
-    expect(await codes(client_id)).toBe(1);
+    // The agent's own address adds a connection; it never decides what the plain address acts as.
+    expect(await boundTo(client_id)).toBeNull();
+    expect((await h.oauth.clients.listClients({ ip: null })).find((c) => c.client_id === client_id)).toMatchObject({ agent_id: null, agent_ids: ['duet'] });
   });
 
   it('refuses a resource for an agent that cannot be used', async () => {

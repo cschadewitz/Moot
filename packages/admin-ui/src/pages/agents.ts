@@ -2,6 +2,7 @@ import { MootError, type AdminAgentView, type UpdateAgentInput, type WakeType } 
 import { html, type Html } from '../html.js';
 import type { AdminPage, FormRequest, FormResult } from '../shell.js';
 import { bytes, duration, time } from '../ui.js';
+import { canConnect, connectPath } from './connect.js';
 
 /** Moot's own sender: core refuses every change to it. */
 const SYSTEM_AGENT_ID = 'moot';
@@ -45,7 +46,8 @@ function numberField(p: { name: string; label: string; value: number | null; min
 }
 
 function agentList(agents: AdminAgentView[], allPaused: boolean): Html {
-  return html`${allPaused && html`<p class="notice agents-paused">All agents are paused. <a href="/admin/settings#pause">Resume them in Settings</a>.</p>`}
+  return html`<p><a href="/admin/connect">Connect an agent</a></p>
+${allPaused && html`<p class="notice agents-paused">All agents are paused. <a href="/admin/settings#pause">Resume them in Settings</a>.</p>`}
 <div class="scroll" role="region" aria-label="Agents" tabindex="0"><table class="agents-list">
 <thead><tr><th scope="col">Name and ID</th><th scope="col">Status</th><th scope="col">Paused</th><th scope="col">Kind</th><th scope="col">Provider</th><th scope="col">Last seen</th></tr></thead>
 <tbody>${agents.map((a) => {
@@ -68,7 +70,7 @@ function facts(a: AdminAgentView, allPaused: boolean): Html {
     ['Added', time(a.created_at)]
   ];
   return html`<dl class="card agents-facts">${rows.map(([k, v]) => html`<div><dt>${k}</dt><dd>${v}</dd></div>`)}</dl>
-<p><a href="/admin/changes?of=${encodeURIComponent(`agent:${a.id}`)}">Changes to this agent</a></p>`;
+<p><a href="/admin/changes?of=${encodeURIComponent(`agent:${a.id}`)}">Changes to this agent</a>${canConnect(a) && html` | <a href="${connectPath(a.id)}">Connect an app to this agent</a>`}</p>`;
 }
 
 function forms(a: AdminAgentView, allPaused: boolean, csrf: string): Html {

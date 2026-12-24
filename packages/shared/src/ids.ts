@@ -1,3 +1,4 @@
+import { randomInt } from 'node:crypto';
 import { monotonicFactory } from 'ulid';
 
 const ulid = monotonicFactory();
@@ -9,6 +10,12 @@ export const newCredentialId = (): string => `cred_${ulid()}`;
 export const newIngestSourceId = (): string => `ing_${ulid()}`;
 export const newOAuthClientId = (): string => `mcl_${ulid()}`;
 export const newRequestId = (): string => `req_${ulid()}`;
+
+// No 0, 1, i, l, o or u: people read these IDs out and type them in @mentions.
+const AGENT_ID_CHARS = '23456789abcdefghjkmnpqrstvwxyz';
+
+/** An agent ID that says nothing about the agent, so that a new name never makes it misleading. Matches AGENT_ID_RE. */
+export const newAgentId = (): string => `agent-${Array.from({ length: 8 }, () => AGENT_ID_CHARS[randomInt(AGENT_ID_CHARS.length)]).join('')}`;
 
 /**
  * Event id for a wake about a message to one recipient: "the message ID plus recipient" (design doc).

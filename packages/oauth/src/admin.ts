@@ -2,7 +2,7 @@ import { MootError, type AdminContext, type AgentDirectory, type AuditLog, type 
 import { clientView, type OAuthStore } from './store.js';
 import { isBindableAgent, type Clock } from './util.js';
 
-/** OAuthClientAdmin: list, bind (rebinding revokes tokens), delete (revokes tokens). Exposed under /admin/v1 by @moot/api. */
+/** OAuthClientAdmin: list, bind, disconnect one agent, delete (each revokes the tokens it cuts off). Exposed under /admin/v1 by @moot/api. */
 export function createOAuthClientAdmin(deps: { store: OAuthStore; agents: AgentDirectory; audit: AuditLog; clock: Clock }): OAuthClientAdmin {
   const { store, agents, audit, clock } = deps;
   return {
@@ -27,6 +27,21 @@ export function createOAuthClientAdmin(deps: { store: OAuthStore; agents: AgentD
       }
       await audit.record({ agentId, action: 'admin.oauth_client.bind', target: clientId, ok: true, ip: ctx.ip ?? null, channel: 'admin' });
       return clientView(res.row);
+    },
+
+    async disconnectAgent(ctx: AdminContext, clientId: string, agentId: string): Promise<OAuthClientView> {
+      const row = await store.removeClientAgent(clientId, agentId, clock());
+      await audit.record({
+        agentId: row ? agentId : null,
+        action: 'admin.oauth_client.disconnect',
+        target: clientId,
+        ok: row !== null,
+        error: row ? null : 'not_found',
+        ip: ctx.ip ?? null,
+        channel: 'admin'
+      });
+      if (!row) throw new MootError('not_found', `This OAuth client is not connected as ${agentId}`);
+      return clientView(row);
     },
 
     async deleteClient(ctx: AdminContext, clientId: string): Promise<void> {

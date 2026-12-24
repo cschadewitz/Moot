@@ -374,12 +374,16 @@ export function formatThreadDetail(d: AdminThreadDetail): string {
   return out;
 }
 
+const clientAgents = (c: OAuthClientView): string =>
+  // An older server sends no agent_ids.
+  ((c.agent_ids as string[] | undefined) ?? (c.agent_id === null ? [] : [c.agent_id])).join(',') || '(unbound)';
+
 export function formatOAuthClients(clients: OAuthClientView[]): string {
   return table(
-    ['CLIENT_ID', 'AGENT', 'REGISTRATION', 'CREATED', 'LAST_USED', 'NAME', 'REDIRECT_URIS'],
+    ['CLIENT_ID', 'AGENTS', 'REGISTRATION', 'CREATED', 'LAST_USED', 'NAME', 'REDIRECT_URIS'],
     clients.map((c) => [
       c.client_id,
-      c.agent_id ?? '(unbound)',
+      clientAgents(c),
       c.registration,
       c.created_at,
       c.last_used_at ?? '-',
@@ -394,7 +398,8 @@ export function formatOAuthClient(c: OAuthClientView): string {
   return keyValues([
     ['client_id', c.client_id],
     ['name', c.client_name],
-    ['agent', c.agent_id ?? '(unbound)'],
+    ['agents', clientAgents(c)],
+    ['plain address', c.agent_id ?? '(unbound)'],
     ['registration', c.registration],
     ['redirect_uris', c.redirect_uris.join(' ')],
     ['created_at', c.created_at],

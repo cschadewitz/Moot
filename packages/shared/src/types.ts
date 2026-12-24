@@ -136,6 +136,8 @@ export interface PostMessageInput {
   thread_kind?: ThreadKind;
   subject?: string;
   body: string;
+  /** Group or broadcast: ids of the recipients to wake. Each must also be @mentioned in the body. */
+  mentions?: string[];
   intent?: Intent;
   in_reply_to?: string;
   idempotency_key?: string;
@@ -183,6 +185,8 @@ export interface MessageView {
   thread_kind: ThreadKind;
   /** Recipients the body @mentions (group and broadcast threads). */
   mentions: string[];
+  /** Their names when the message was sent, in the same order. Empty for messages from before Moot kept them. */
+  mention_names: string[];
   /** True when the caller is asked to answer: a direct message, or a group message that mentions it. */
   expects_reply: boolean;
   /** Whether the caller has acked this message. */

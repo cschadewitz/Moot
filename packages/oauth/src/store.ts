@@ -22,6 +22,8 @@ export interface ClientRow {
   last_authorized_at: Date | null;
   last_used_at: Date | null;
   created_at: Date;
+  /** Agents approved through their own address, in id order. May include agent_id. */
+  addressed_agent_ids: string[];
 }
 
 /** The agent fields token issuance checks (getIssuingAgent). */
@@ -68,7 +70,13 @@ export interface FamilyRow {
 
 const CLIENT_COLS = `id, registration, client_name, redirect_uris, token_endpoint_auth_method, client_secret_hash,
   grant_types, response_types, scope, application_type, agent_id, metadata_fetched_at, last_authorized_at,
-  last_used_at, created_at`;
+  last_used_at, created_at,
+  ARRAY(SELECT a.agent_id FROM oauth_client_agents a WHERE a.client_id = oauth_clients.id ORDER BY a.agent_id) AS addressed_agent_ids`;
+
+/** Every agent the client may act as: the one of the plain address first. */
+export function clientAgents(c: Pick<ClientRow, 'agent_id' | 'addressed_agent_ids'>): string[] {
+  return [...new Set([...(c.agent_id === null ? [] : [c.agent_id]), ...c.addressed_agent_ids])];
+}
 
 export function clientView(r: ClientRow): OAuthClientView {
   return {
@@ -77,6 +85,7 @@ export function clientView(r: ClientRow): OAuthClientView {
     redirect_uris: r.redirect_uris,
     registration: r.registration,
     agent_id: r.agent_id,
+    agent_ids: clientAgents(r),
     created_at: toIso(r.created_at)!,
     last_used_at: toIso(r.last_used_at)
   };
@@ -142,32 +151,73 @@ export class OAuthStore {
   }
 
   /**
-   * Bind an unbound client on the consent page (or confirm an existing identical binding).
-   * Returns false when the client is bound to a different agent.
+   * Record the owner's approval on the consent page. Through the plain address it binds an unbound client (or confirms
+   * the same binding), and returns false when the client is bound to a different agent. Through the agent's own
+   * address it adds that agent and leaves the client's other agents alone.
    */
-  async bindOnApprove(clientId: string, agentId: string, now: Date): Promise<boolean> {
-    const r = await this.db.query(
-      `UPDATE oauth_clients SET agent_id = $2, last_authorized_at = $3, updated_at = $3
-       WHERE id = $1 AND (agent_id IS NULL OR agent_id = $2)`,
-      [clientId, agentId, now]
-    );
-    return r.rowCount > 0;
+  async bindOnApprove(clientId: string, agentId: string, now: Date, viaAgentAddress: boolean): Promise<boolean> {
+    if (!viaAgentAddress) {
+      const r = await this.db.query(
+        `UPDATE oauth_clients SET agent_id = $2, last_authorized_at = $3, updated_at = $3
+         WHERE id = $1 AND (agent_id IS NULL OR agent_id = $2)`,
+        [clientId, agentId, now]
+      );
+      return r.rowCount > 0;
+    }
+    return this.db.transaction(async (tx) => {
+      const r = await tx.query(`UPDATE oauth_clients SET last_authorized_at = $2, updated_at = $2 WHERE id = $1`, [clientId, now]);
+      if (r.rowCount === 0) return false;
+      await tx.query(
+        `INSERT INTO oauth_client_agents (client_id, agent_id, created_at, last_authorized_at) VALUES ($1, $2, $3, $3)
+         ON CONFLICT (client_id, agent_id) DO UPDATE SET last_authorized_at = EXCLUDED.last_authorized_at`,
+        [clientId, agentId, now]
+      );
+      return true;
+    });
   }
 
-  /** Admin rebind. Revokes every token and drops unused codes when the agent changes. */
+  /** Revoke the client's grants and drop its codes: those of `agentId`, or all. Only while holding the client row lock. */
+  private async revokeClientGrants(tx: Queryable, clientId: string, agentId: string | null, now: Date): Promise<void> {
+    const p = [clientId, agentId];
+    await tx.query(`UPDATE oauth_token_families SET revoked_at = $3 WHERE client_id = $1 AND ($2::text IS NULL OR agent_id = $2) AND revoked_at IS NULL`, [...p, now]);
+    await tx.query(`UPDATE oauth_tokens SET revoked_at = $3 WHERE client_id = $1 AND ($2::text IS NULL OR agent_id = $2) AND revoked_at IS NULL`, [...p, now]);
+    await tx.query(`DELETE FROM oauth_codes WHERE client_id = $1 AND ($2::text IS NULL OR agent_id = $2)`, p);
+  }
+
+  /**
+   * Admin rebind of the plain address. Revokes the previous agent's grants, unless that agent was also approved through
+   * its own address. With null the client loses every agent and every grant.
+   */
   async setBinding(clientId: string, agentId: string | null, now: Date): Promise<{ row: ClientRow; changed: boolean } | null> {
     return this.db.transaction(async (tx) => {
       const cur = await tx.query<{ agent_id: string | null }>(`SELECT agent_id FROM oauth_clients WHERE id = $1 FOR UPDATE`, [clientId]);
       if (!cur.rows[0]) return null;
-      const changed = cur.rows[0].agent_id !== agentId;
-      if (changed) {
-        await tx.query(`UPDATE oauth_clients SET agent_id = $2, updated_at = $3 WHERE id = $1`, [clientId, agentId, now]);
-        await tx.query(`UPDATE oauth_token_families SET revoked_at = $2 WHERE client_id = $1 AND revoked_at IS NULL`, [clientId, now]);
-        await tx.query(`UPDATE oauth_tokens SET revoked_at = $2 WHERE client_id = $1 AND revoked_at IS NULL`, [clientId, now]);
-        await tx.query(`DELETE FROM oauth_codes WHERE client_id = $1`, [clientId]);
+      const previous = cur.rows[0].agent_id;
+      const changed = previous !== agentId;
+      if (changed) await tx.query(`UPDATE oauth_clients SET agent_id = $2, updated_at = $3 WHERE id = $1`, [clientId, agentId, now]);
+      if (agentId === null) {
+        await tx.query(`DELETE FROM oauth_client_agents WHERE client_id = $1`, [clientId]);
+        await this.revokeClientGrants(tx, clientId, null, now);
+      } else if (changed && previous !== null) {
+        const kept = await tx.query(`SELECT 1 FROM oauth_client_agents WHERE client_id = $1 AND agent_id = $2`, [clientId, previous]);
+        if (kept.rowCount === 0) await this.revokeClientGrants(tx, clientId, previous, now);
       }
       const row = await this.getClient(clientId, tx);
       return { row: row!, changed };
+    });
+  }
+
+  /** Take one agent away from a client, however it was approved, and revoke that agent's grants. Null when the client does not act as it. */
+  async removeClientAgent(clientId: string, agentId: string, now: Date): Promise<ClientRow | null> {
+    return this.db.transaction(async (tx) => {
+      const cur = await tx.query<{ agent_id: string | null }>(`SELECT agent_id FROM oauth_clients WHERE id = $1 FOR UPDATE`, [clientId]);
+      if (!cur.rows[0]) return null;
+      const removed = await tx.query(`DELETE FROM oauth_client_agents WHERE client_id = $1 AND agent_id = $2`, [clientId, agentId]);
+      if (cur.rows[0].agent_id === agentId) {
+        await tx.query(`UPDATE oauth_clients SET agent_id = NULL, updated_at = $2 WHERE id = $1`, [clientId, now]);
+      } else if (removed.rowCount === 0) return null;
+      await this.revokeClientGrants(tx, clientId, agentId, now);
+      return this.getClient(clientId, tx);
     });
   }
 
@@ -248,10 +298,13 @@ export class OAuthStore {
   // waits revokes the tokens the issuance just committed.
   // -------------------------------------------------------------------------
 
-  /** The client's current agent binding, locked against a concurrent rebind. Undefined when the client is gone. */
-  async lockClientBinding(tx: Queryable, clientId: string): Promise<string | null | undefined> {
+  /** The agents the client may act as, locked against a concurrent change. Undefined when the client is gone. */
+  async lockClientAgents(tx: Queryable, clientId: string): Promise<string[] | undefined> {
     const r = await tx.query<{ agent_id: string | null }>(`SELECT agent_id FROM oauth_clients WHERE id = $1 FOR SHARE`, [clientId]);
-    return r.rows[0] ? r.rows[0].agent_id : undefined;
+    if (!r.rows[0]) return undefined;
+    // A second statement, so that it sees what a change committed while the first one waited for the lock.
+    const more = await tx.query<{ agent_id: string }>(`SELECT agent_id FROM oauth_client_agents WHERE client_id = $1`, [clientId]);
+    return clientAgents({ agent_id: r.rows[0].agent_id, addressed_agent_ids: more.rows.map((x) => x.agent_id) });
   }
 
   /**
@@ -320,13 +373,15 @@ export class OAuthStore {
     return r.rows[0] ?? null;
   }
 
-  /** Access token plus the client's current binding and the grant's revocation, for the verifier. */
+  /** Access token plus whether the client may still act as its agent, and the grant's revocation, for the verifier. */
   async getAccessTokenForVerify(
     tokenHash: string
-  ): Promise<(TokenRow & { bound_agent_id: string | null; family_revoked_at: Date | null }) | null> {
-    const r = await this.db.query<TokenRow & { bound_agent_id: string | null; family_revoked_at: Date | null }>(
+  ): Promise<(TokenRow & { agent_allowed: boolean; family_revoked_at: Date | null }) | null> {
+    const r = await this.db.query<TokenRow & { agent_allowed: boolean; family_revoked_at: Date | null }>(
       `SELECT t.token_hash, t.kind, t.client_id, t.agent_id, t.family_id, t.scopes, t.resource, t.expires_at, t.rotated_at,
-              t.revoked_at, t.last_used_at, c.agent_id AS bound_agent_id, f.revoked_at AS family_revoked_at
+              t.revoked_at, t.last_used_at, f.revoked_at AS family_revoked_at,
+              (c.agent_id IS NOT DISTINCT FROM t.agent_id
+               OR EXISTS (SELECT 1 FROM oauth_client_agents a WHERE a.client_id = c.id AND a.agent_id = t.agent_id)) AS agent_allowed
        FROM oauth_tokens t
        JOIN oauth_clients c ON c.id = t.client_id
        JOIN oauth_token_families f ON f.family_id = t.family_id

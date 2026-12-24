@@ -72,6 +72,7 @@ describe('read_messages', () => {
     expect(r.messages[0]).toEqual({
       thread_kind: 'direct',
       mentions: [],
+      mention_names: [],
       expects_reply: true,
       id: a.message_id,
       seq: a.seq,

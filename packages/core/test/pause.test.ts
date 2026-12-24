@@ -106,7 +106,7 @@ describe('updateAgent and setWake', () => {
   });
 
   it('broadcast is on by default and can be turned off', async () => {
-    const mk = (id: string, extra = {}) => env.core.admin.createAgent(ctx, { id, display_name: 'B', provider: 'x', kind: 'agent', ...extra });
+    const mk = (id: string, extra = {}) => env.core.admin.createAgent(ctx, { id, display_name: id, provider: 'x', kind: 'agent', ...extra });
     expect((await mk('b1')).can_broadcast).toBe(true);
     expect((await mk('b2', { can_broadcast: false })).can_broadcast).toBe(false);
     expect((await env.core.admin.updateAgent(ctx, 'b1', { can_broadcast: false })).can_broadcast).toBe(false);

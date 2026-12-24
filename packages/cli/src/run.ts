@@ -271,7 +271,7 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
     .argument('[body...]', 'message text, or - to read it from stdin')
     .option('--to <agents>', 'recipient agent id(s), or the members of a new group; comma-separated or repeated. Leave out in a group or broadcast', listOpt)
     .option('--thread <id>', 'post into an existing thread')
-    .addOption(new Option('--kind <kind>', 'kind of the new thread (default direct); in a group or broadcast only an @agent-id in the text wakes that agent, except that a reply to a broadcast always wakes the agent that started it').choices(THREAD_KIND_VALUES))
+    .addOption(new Option('--kind <kind>', 'kind of the new thread (default direct); in a group or broadcast only @ and an agent name or id in the text wakes that agent, except that a reply to a broadcast always wakes the agent that started it').choices(THREAD_KIND_VALUES))
     .option('--subject <text>', 'subject of a new thread')
     .addOption(new Option('--intent <intent>', 'message intent').choices(INTENT_VALUES))
     .option('--reply-to <message-id>', 'the message this replies to (intent defaults to reply)')
@@ -364,16 +364,16 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
 
   limitOptions(
     sub(agentsCmd, 'create', 'Create an agent (set its wake with `moot admin wake set`)', ADMIN)
-      .argument('<id>', 'agent id (lowercase letters, digits and dashes)')
+      .argument('[id]', 'agent id (lowercase letters, digits and dashes; it never changes). Generated when left out')
       .requiredOption('--name <display-name>', 'display name')
       .requiredOption('--provider <provider>', 'provider, e.g. xai, anthropic, openai, human')
       .addOption(new Option('--kind <kind>', 'agent kind').choices(AGENT_KIND_VALUES).default('agent'))
       .option('--description <text>', 'description shown to other agents')
       .option('--read-only', 'the agent may read but not post or ack')
       .option('--no-broadcast', 'the agent may not start broadcast threads')
-  ).action(async (id: string, o: LimitOpts & { name: string; provider: string; kind: CreateAgentInput['kind']; description?: string; readOnly?: boolean; broadcast: boolean }, cmd: Command) => {
+  ).action(async (id: string | undefined, o: LimitOpts & { name: string; provider: string; kind: CreateAgentInput['kind']; description?: string; readOnly?: boolean; broadcast: boolean }, cmd: Command) => {
     const g = globals(cmd);
-    const input: CreateAgentInput = { id, display_name: o.name, provider: o.provider, kind: o.kind };
+    const input: CreateAgentInput = { ...(id === undefined ? {} : { id }), display_name: o.name, provider: o.provider, kind: o.kind };
     if (o.description !== undefined) input.description = o.description;
     if (o.readOnly) input.can_write = false;
     if (!o.broadcast) input.can_broadcast = false;
@@ -525,7 +525,7 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
     const r = await admin(g).listOAuthClients();
     print(g, r, () => fmt.formatOAuthClients(r.clients));
   });
-  sub(oauthCmd, 'bind', 'Bind a client to an agent (revokes the client\'s tokens if the binding changes)', ADMIN)
+  sub(oauthCmd, 'bind', 'Set the agent of the plain /mcp address (revokes the previous agent\'s tokens)', ADMIN)
     .argument('<client>', 'client id')
     .argument('<agent>', 'agent id')
     .action(async (client: string, agent: string, _o, cmd: Command) => {
@@ -533,11 +533,19 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
       const r = await admin(g).bindOAuthClient(client, agent);
       print(g, r, () => fmt.formatOAuthClient(r));
     });
-  sub(oauthCmd, 'unbind', 'Remove a client\'s agent binding (revokes its tokens)', ADMIN)
+  sub(oauthCmd, 'unbind', 'Take every agent away from a client (revokes all its tokens)', ADMIN)
     .argument('<client>', 'client id')
     .action(async (client: string, _o, cmd: Command) => {
       const g = globals(cmd);
       const r = await admin(g).bindOAuthClient(client, null);
+      print(g, r, () => fmt.formatOAuthClient(r));
+    });
+  sub(oauthCmd, 'disconnect', 'Take one agent away from a client (revokes that agent\'s tokens, the others keep working)', ADMIN)
+    .argument('<client>', 'client id')
+    .argument('<agent>', 'agent id')
+    .action(async (client: string, agent: string, _o, cmd: Command) => {
+      const g = globals(cmd);
+      const r = await admin(g).disconnectOAuthClient(client, agent);
       print(g, r, () => fmt.formatOAuthClient(r));
     });
   sub(oauthCmd, 'delete', 'Delete a client and revoke all its tokens', ADMIN)

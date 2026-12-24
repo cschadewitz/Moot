@@ -38,7 +38,7 @@ import {
 } from '@moot/shared';
 import { loadAgentRow, SYSTEM_AGENT_ID, type AgentRow } from './agents.js';
 import { admitWrite, isPaused, requireMayWrite } from './pause.js';
-import { activeAgents, changeMembers, checkGroupSize, parseMemberChange, resolveAudience, unknownAgents, type Audience } from './groups.js';
+import { activeAgents, changeMembers, checkGroupSize, parseIds, parseMemberChange, resolveAudience, unknownAgents, type Audience } from './groups.js';
 import { scanForSecrets } from './secret-scan.js';
 import { insertMessage, insertThread } from './store.js';
 import { humanPostReopens, THREAD_VIEW_COLUMNS, threadClosed, toThreadView, VISIBLE_MESSAGE, type ThreadViewRow } from './threads.js';
@@ -153,6 +153,7 @@ interface ParsedPost {
   threadKind?: ThreadKind;
   subject?: string;
   body: string;
+  mentions: string[];
   intent?: Intent;
   inReplyTo?: string;
   idempotencyKey?: string;
@@ -176,7 +177,7 @@ function parsePost(raw: unknown, maxSubjectChars: number, cutSubject: boolean): 
   if (typeof o.body !== 'string') throw invalid('body is required and must be a string');
   if (o.body.trim().length === 0) throw invalid('body must not be empty');
   if (o.body.includes('\u0000')) throw invalid('body must not contain NUL characters');
-  const p: ParsedPost = { body: o.body };
+  const p: ParsedPost = { body: o.body, mentions: parseIds(o.mentions, 'mentions') };
   if (to !== undefined) p.to = to;
   if (o.thread_kind !== undefined && o.thread_kind !== null) {
     if (!(THREAD_KINDS as readonly unknown[]).includes(o.thread_kind)) throw invalid(`thread_kind must be one of ${THREAD_KINDS.join(', ')}`);
@@ -228,6 +229,7 @@ interface ReadRow {
   recipients: string[];
   thread_kind: ThreadKind;
   mentions: string[];
+  mention_names: string[];
   expects_reply: boolean;
 }
 
@@ -245,6 +247,7 @@ export function toMessageView(r: ReadRow): MessageView {
     untrusted: true,
     thread_kind: r.thread_kind,
     mentions: r.mentions,
+    mention_names: r.mention_names,
     expects_reply: r.expects_reply,
     acked: r.acked
   };
@@ -354,7 +357,7 @@ export function createMessageService(deps: MessageServiceDeps): CoreMessages {
     const r = await db.query<ReadRow>(
       `SELECT m.seq, (d.agent_id IS NULL OR d.acked_at IS NOT NULL) AS acked,
               COALESCE(d.expects_reply, false) AS expects_reply, m.id, m.thread_id, m.from_agent, m.body, m.intent,
-              m.in_reply_to, m.hop, m.created_at, m.source, m.mentions, t.subject, t.kind AS thread_kind,
+              m.in_reply_to, m.hop, m.created_at, m.source, m.mentions, m.mention_names, t.subject, t.kind AS thread_kind,
               ARRAY(SELECT d2.agent_id FROM deliveries d2 WHERE d2.message_id = m.id ORDER BY d2.agent_id) AS recipients
          FROM ${from}
          JOIN threads t ON t.id = m.thread_id
@@ -581,7 +584,7 @@ export function createMessageService(deps: MessageServiceDeps): CoreMessages {
         setTarget(threadId);
       }
 
-      const addressing = { kind, sender: agent, body: p.body, to: p.to, named };
+      const addressing = { kind, sender: agent, body: p.body, mentions: p.mentions, to: p.to, named };
       let audience: Audience;
       let hop = 0;
       if (threadId !== undefined) {

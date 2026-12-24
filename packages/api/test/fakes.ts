@@ -156,6 +156,7 @@ export const SAMPLE_MESSAGE: MessageView = {
   untrusted: true,
   thread_kind: 'direct',
   mentions: [],
+  mention_names: [],
   expects_reply: true,
   acked: false
 };
@@ -384,6 +385,7 @@ const CLIENT: OAuthClientView = {
   redirect_uris: ['https://chatgpt.com/connector_platform_oauth_redirect'],
   registration: 'dcr',
   agent_id: 'dot',
+  agent_ids: ['dot'],
   created_at: '2026-12-15T10:00:00.000Z',
   last_used_at: null
 };
@@ -396,6 +398,10 @@ export class FakeOAuthAdmin extends Recorder implements OAuthClientAdmin {
   async bindClient(ctx: AdminContext, clientId: string, agentId: string | null): Promise<OAuthClientView> {
     this.rec('bindClient', ctx, clientId, agentId);
     return { ...CLIENT, client_id: clientId, agent_id: agentId };
+  }
+  async disconnectAgent(ctx: AdminContext, clientId: string, agentId: string): Promise<OAuthClientView> {
+    this.rec('disconnectAgent', ctx, clientId, agentId);
+    return { ...CLIENT, client_id: clientId, agent_id: null, agent_ids: [] };
   }
   async deleteClient(ctx: AdminContext, clientId: string): Promise<void> {
     this.rec('deleteClient', ctx, clientId);

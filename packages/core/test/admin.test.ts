@@ -17,6 +17,24 @@ afterAll(async () => {
 });
 
 describe('createAgent', () => {
+  it('generates an ID that has nothing to do with the name, and keeps it when the agent is renamed', async () => {
+    const make = (display_name: string) => env.core.admin.createAgent(ctx, { display_name, provider: 'x', kind: 'agent' });
+    const [one, two] = [await make('Generated one'), await make('Generated two')];
+    for (const { id } of [one, two]) expect(id).toMatch(/^agent-[2-9a-hjkmnp-tv-z]{8}$/);
+    expect(one.id).not.toBe(two.id);
+    expect(await env.core.admin.updateAgent(ctx, one.id, { display_name: 'Renamed one' })).toMatchObject({ id: one.id, display_name: 'Renamed one' });
+  });
+
+  it('refuses a name another agent has, also when two are created at once', async () => {
+    const make = (display_name: string) => env.core.admin.createAgent(ctx, { display_name, provider: 'x', kind: 'agent' });
+    const results = await Promise.allSettled([make('Same name'), make('same NAME')]);
+    expect(results.map((r) => r.status).sort()).toEqual(['fulfilled', 'rejected']);
+    const other = await make('Other name');
+    await expectMootError(env.core.admin.updateAgent(ctx, other.id, { display_name: 'SAME name' }), 'conflict');
+    // Its own name, in another case, is free to it.
+    expect((await env.core.admin.updateAgent(ctx, other.id, { display_name: 'OTHER name' })).display_name).toBe('OTHER name');
+  });
+
   it('creates an agent with defaults and audits it', async () => {
     const a = await env.core.admin.createAgent(ctx, { id: 'duet', display_name: 'Claude Duet', provider: 'anthropic', kind: 'agent' });
     expect(a).toMatchObject({

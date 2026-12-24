@@ -51,6 +51,8 @@ export interface LayoutInput {
   notice?: { kind: 'ok' | 'error'; text: string } | null;
   /** Present when signed in: shows the navigation and the sign-out button. */
   csrf?: string;
+  /** Load the script that completes @names. */
+  mentions?: boolean;
 }
 
 export function layout(p: LayoutInput): Html {
@@ -60,7 +62,8 @@ export function layout(p: LayoutInput): Html {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${p.title} - Moot</title>
-<link rel="stylesheet" href="/admin/style.css">
+<link rel="stylesheet" href="/admin/style.css">${p.mentions && html`
+<script src="/admin/mentions.js" defer></script>`}
 </head>
 <body>
 ${

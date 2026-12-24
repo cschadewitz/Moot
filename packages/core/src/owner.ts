@@ -93,6 +93,7 @@ export async function postAsOwner(deps: OwnerPostDeps, ctx: AdminContext, raw: O
   if (raw.to !== undefined) input.to = raw.to;
   if (raw.thread_kind !== undefined) input.thread_kind = raw.thread_kind;
   if (raw.subject !== undefined) input.subject = raw.subject;
+  if (raw.mentions !== undefined) input.mentions = raw.mentions;
   if (raw.idempotency_key !== undefined) input.idempotency_key = raw.idempotency_key;
 
   const as: RequestContext = {

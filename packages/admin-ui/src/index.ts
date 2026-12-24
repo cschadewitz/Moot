@@ -1,15 +1,17 @@
 import { Hono } from 'hono';
 import { BASE_CSS } from './layout.js';
 import { registerLogin } from './login.js';
+import { MENTIONS_JS } from './mentions-script.js';
 import { agentsPage } from './pages/agents.js';
 import { changesPage } from './pages/changes.js';
+import { connectPage } from './pages/connect.js';
 import { healthPage } from './pages/health.js';
 import { settingsPage } from './pages/settings.js';
 import { statsPage } from './pages/stats.js';
 import { threadsPage } from './pages/threads.js';
 import { pageRouter, redirect, type AdminPage, type AdminUiDeps } from './shell.js';
 
-const PAGES: readonly AdminPage[] = [agentsPage, threadsPage, statsPage, healthPage, settingsPage, changesPage];
+const PAGES: readonly AdminPage[] = [agentsPage, connectPage, threadsPage, statsPage, healthPage, settingsPage, changesPage];
 
 export interface AdminUiModule {
   routes: Hono;
@@ -32,6 +34,12 @@ export function createAdminUi(deps: AdminUiDeps): AdminUiModule {
     if (deps.owner.method() === null) return c.notFound();
     return new Response(css, {
       headers: { 'content-type': 'text/css; charset=utf-8', 'cache-control': 'private, max-age=300', 'x-content-type-options': 'nosniff' }
+    });
+  });
+  routes.get('/admin/mentions.js', (c) => {
+    if (deps.owner.method() === null) return c.notFound();
+    return new Response(MENTIONS_JS, {
+      headers: { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'private, max-age=300', 'x-content-type-options': 'nosniff' }
     });
   });
   registerLogin(routes, deps);

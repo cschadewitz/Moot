@@ -64,6 +64,20 @@ describe('admin pages and agents together', () => {
     await t?.drop();
   });
 
+  it('creates an agent on the connect page and shows its address', async () => {
+    await page('/admin/connect');
+    const made = await submit('/admin/connect', [['name', 'Release Bot'], ['app', 'chatgpt']]);
+    const id = made.to.split('/').pop()!;
+    expect(id).toMatch(/^agent-[a-z0-9]{8}$/);
+    expect(made.text).toContain(`${ORIGIN}/mcp?agent=${id}`);
+    expect(made.text).toMatch(/OAuth app approved: +not yet/);
+    expect(await a.core.admin.getAgent(by, id)).toMatchObject({ display_name: 'Release Bot', provider: 'openai', wake: { type: 'events' } });
+    const again = await submit('/admin/connect', [['name', 'release bot'], ['app', 'claude']]);
+    expect(again.to).toBe('/admin/connect');
+    expect(again.text).toContain('Another agent has the name or ID');
+    await a.core.admin.updateAgent(by, id, { status: 'disabled' });
+  });
+
   it('runs a group: only a mentioned agent is asked to reply, a new member reads what came before, the owner can step in', async () => {
     const started = await submit('/admin/threads/new', [
       ['kind', 'group'], ['once', 'g1'], ['to', 'duet'], ['to', 'dot'], ['subject', 'Release'], ['body', 'Plan the release, @duet']

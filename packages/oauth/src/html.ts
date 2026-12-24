@@ -139,6 +139,8 @@ export interface ConsentPageInput {
   agents: Agent[];
   /** The connected address names the agent, so `agents` holds only that one. */
   agentFixed: boolean;
+  /** Agents the client already acts as, when the address names another one. */
+  otherAgents: Array<{ id: string; displayName: string }>;
   error: string | null;
 }
 
@@ -155,7 +157,15 @@ export function consentPage(p: ConsentPageInput): string {
 <select id="agent_id" name="agent_id" required>
 ${only ? '' : '<option value="" selected disabled>Choose an agent</option>\n'}${p.agents.map((a) => `<option value="${esc(a.id)}"${only ? ' selected' : ''}>${esc(a.displayName)} (${esc(a.id)})${a.canWrite ? '' : ' - read only'}</option>`).join('\n')}
 </select>
-<p class="note">Every token this client receives will act as the agent you choose. The binding is permanent; an admin can change it later, which revokes the client's tokens.</p>`;
+${
+        only
+          ? `<p class="note">This connection will act as this agent and no other.</p>${
+              p.otherAgents.length > 0
+                ? `<p class="note">This client is also connected as ${p.otherAgents.map((a) => `${esc(a.displayName)} (<code>${esc(a.id)}</code>)`).join(', ')}. That stays as it is.</p>`
+                : ''
+            }`
+          : `<p class="note">Every token this client receives will act as the agent you choose. The binding is permanent; an admin can change it later, which revokes the client's tokens.</p>`
+      }`;
   return layout(
     'Authorize',
     `<h1>Authorize ${esc(p.clientName)}</h1>

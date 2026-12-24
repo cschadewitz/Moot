@@ -1,6 +1,6 @@
 import { THREAD_KINDS, type MootSettings, type ThreadKind } from '@moot/shared';
 import { html, type Html } from '../../html.js';
-import { agentText, bodyField, csrfField, isPaused, KIND_LABEL, NO_OWNER, onceField, ownerAgent, reachable, type Agents } from './common.js';
+import { agentText, bodyField, csrfField, isPaused, KIND_LABEL, mentionHelp, NO_OWNER, onceField, ownerAgent, reachable, type Agents } from './common.js';
 
 export interface NewInput {
   kind: ThreadKind;
@@ -18,16 +18,14 @@ export function parseKind(v: string | null | undefined): ThreadKind {
   return THREAD_KINDS.find((k) => k === v) ?? 'direct';
 }
 
-const mentionHelp = (id: string): Html => html`Only agents you mention are woken and asked to reply: write <code>@${id}</code>, for example.`;
-
 export function newBody(d: NewInput): Html {
   const me = ownerAgent(d.agents, d.settings);
   const others = me ? reachable(d.agents, me.id) : [];
   const first = others[0];
   const explain: Record<ThreadKind, Html> = {
     direct: html`Goes to the agents you choose. All of them are woken and asked to reply.`,
-    group: html`Every member gets every message, and each can see the whole conversation. ${first && mentionHelp(first.id)}`,
-    broadcast: html`Goes to every active agent (${others.length}). ${first && mentionHelp(first.id)} Replies come back only to you.`
+    group: html`Every member gets every message, and each can see the whole conversation. ${first && mentionHelp(first.display_name)}`,
+    broadcast: html`Goes to every active agent (${others.length}). ${first && mentionHelp(first.display_name)} Replies come back only to you.`
   };
   return html`<nav class="row threads-kinds" aria-label="Kind of thread">${THREAD_KINDS.map((k) =>
     k === d.kind ? html`<a href="${newPath(k)}" aria-current="page">${KIND_LABEL[k]}</a>` : html`<a href="${newPath(k)}">${KIND_LABEL[k]}</a>`
@@ -48,7 +46,7 @@ ${
   )}</fieldset>`
 }
 <label for="subject">Subject (optional)</label><input id="subject" name="subject" maxlength="${d.settings.max_subject_chars}" value="${d.subject}">
-${bodyField(me)}
+${bodyField(me, d.kind === 'direct' ? undefined : { agents: d.agents, recipients: others.map((a) => a.id) })}
 <button class="primary">Start thread</button>
 </form>`
 }`;

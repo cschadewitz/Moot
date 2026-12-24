@@ -21,7 +21,7 @@ Verifier rules (both): unknown token → null; agent `status = 'disabled'` → n
 `last_seen_at` at most once per minute. The OAuth verifier updates `last_seen_at` through
 `AgentDirectory.touchLastSeen(agentId, at?)` (core owns the `agents` table). Static: a token whose hash matches a
 **revoked** credential → null, audit `auth.revoked_token`, and `notifier.notifyOwner('revoked_token_used', ..., { dedupeKey: 'revoked:' + credentialId })`.
-OAuth: expired → null; a token for a client whose binding changed or was deleted → null.
+OAuth: expired → null; a token whose client may no longer act as the token's agent, or was deleted → null.
 
 ## Scopes
 
@@ -96,14 +96,29 @@ binding**:
   none; the owner must choose. On approval the client is bound to that agent permanently (`OAuthClientAdmin.bindClient`
   can change it later, which revokes tokens).
 - If bound, the agent is shown read-only.
-- If `resource` names an agent (`?agent=<id>`), only that agent can be approved: it is the only choice, a client already
-  bound to another agent gets a 409 page, and an agent that is missing, disabled or not bindable a 403 page. Approval checks
-  this again before it binds the client or writes a code (audit error `agent_mismatch`).
+- If `resource` names an agent (`?agent=<id>`), only that agent can be approved: it is the only choice, and an agent that is
+  missing, disabled or not bindable gets a 403 page. Approval checks this again before it records anything or writes a code
+  (audit error `agent_mismatch`). A client that already acts as other agents may add this one; the page names the others.
 - Form has a CSRF token (HMAC of session + client_id). Buttons: Approve / Deny. Deny → redirect `error=access_denied`.
 - On approve: store a code (hash) with client, agent, redirect_uri, scopes (∩ agent-allowed), code_challenge, resource,
   10 min expiry. Redirect `redirect_uri?code=...&state=...&iss=<issuer>`. Audit `oauth.authorize`.
 - Pages are plain server-rendered HTML with inline CSS, no JavaScript, all values HTML-escaped,
   `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https://github.com <redirect origin>; frame-ancestors 'none'`.
+
+### Agents of a client
+
+Some apps present one client for every connection of an account, so a client can act as several agents. A grant (and each of
+its codes and tokens) still belongs to exactly one agent, which the owner approved.
+
+- `oauth_clients.agent_id` is the agent of the plain address. Approving at the plain address sets it once; only
+  `bindClient` changes it.
+- `oauth_client_agents` (migration 0202) holds the agents approved at their own address. Such an approval never changes
+  `agent_id`. When the address names the agent that `agent_id` already holds, the approval only confirms that.
+- The client may act as an agent that is in either place. Issuance and the access token verifier check this for the
+  grant's agent.
+- `disconnectAgent` removes one agent from both places and revokes that agent's grants, tokens and codes with the client.
+  `bindClient` to another agent does this for the previous `agent_id`, unless that agent is in `oauth_client_agents`.
+  `bindClient` to null and `deleteClient` do it for every agent.
 
 ### Token (`POST /oauth/token`, form-encoded)
 
@@ -128,9 +143,10 @@ Each approval creates one grant: a row in `oauth_token_families` (migration 0201
 issued from it point to. The grant's `revoked_at` is the source of truth:
 
 - Issuance (code exchange or refresh) holds the client row `FOR SHARE` and the grant row `FOR UPDATE` while it writes
-  tokens, and refuses a revoked grant or a changed binding.
+  tokens, and refuses a revoked grant or an agent the client may no longer act as.
 - Revocation (code replay, refresh reuse, `/oauth/revoke` of a refresh token) marks the grant revoked, then its tokens,
-  in one transaction. A rebind (`setBinding`) does the same for every grant of the client.
+  in one transaction. `setBinding` and `removeClientAgent` hold the client row `FOR UPDATE` and do the same for
+  every grant they cut off.
 - The access token verifier rejects a token whose grant is revoked, whatever the token row says.
 - Lock order everywhere: client row, code row, grant row, token rows.
 

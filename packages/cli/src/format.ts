@@ -374,7 +374,7 @@ export function formatThreadDetail(d: AdminThreadDetail): string {
   return out;
 }
 
-const clientAgents = (c: OAuthClientView): string => 
+const clientAgents = (c: OAuthClientView): string =>
   // An older server sends no agent_ids.
   ((c.agent_ids as string[] | undefined) ?? (c.agent_id === null ? [] : [c.agent_id])).join(',') || '(unbound)';
 

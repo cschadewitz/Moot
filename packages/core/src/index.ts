@@ -45,7 +45,7 @@ export function createCore(deps: CoreDeps): Core {
   const settings = createSettings(db, config, audit);
   const notifier = createNotifier(db, config, logger, audit, settings, sign);
   const agents = createAgentDirectory(db, config, logger);
-  const messages = createMessageService({ db, config, logger, audit, notifier, settings, sign });
+  const messages = createMessageService({ db, config, logger, audit, notifier, settings, sign, signing });
   const staticTokens = createStaticTokenVerifier(db, logger, audit, notifier);
   const maintenance = createMaintenance(db, settings, logger, notifier);
   const admin = createCoreAdmin(db, config, audit, maintenance, messages, settings, sign);
@@ -57,4 +57,4 @@ export function createCore(deps: CoreDeps): Core {
 }
 
 export type { AdminAgentViewWithSecret } from './admin.js';
-export { SECRET_PATTERNS, scanForSecrets } from './secret-scan.js';
+export { SECRET_PATTERNS, scanForSecrets, scanMessageText } from './secret-scan.js';

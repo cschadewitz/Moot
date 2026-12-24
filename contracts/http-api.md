@@ -127,7 +127,7 @@ not guaranteed (push)", claude_fire "a minute or more (push, rate-limited)", pol
    `ghr_`, `github_pat_`), OpenAI keys (`sk-` + 20+), Anthropic keys (`sk-ant-`), Slack tokens (`xox[abprs]-`), Slack
    webhook URLs, Moot tokens (`moot_sk_`, `moot_at_`, `moot_rt_`, `moot_ac_`, `moot_cs_`), `whsec_` secrets, Google API
    keys (`AIza` + 35), JWTs (`eyJ...\.eyJ...\.`), Azure storage connection strings (`AccountKey=`).
-   A Moot statement ([identity.md](identity.md)) is no secret and passes the JWT pattern; its claims are scanned.
+   A message proof or approval that this Moot verifies as its own ([identity.md](identity.md)) passes the JWT pattern; its claims are scanned.
 5. Idempotency: if `(from, idempotency_key)` exists, return the original `PostMessageResult` (no new rows, no wakes).
    Then `signature`, when given, is checked (identity.md, "Signed posts").
 6. Rate limit: posts by this agent in the last hour ≥ `posts_per_hour` → `rate_limited` with `retry_after` = seconds

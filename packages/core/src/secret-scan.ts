@@ -5,7 +5,7 @@
  * Patterns are anchored on distinctive prefixes and simple character classes (no nested ambiguous
  * quantifiers), so scanning is linear in the input length.
  */
-import { decodeJws, PROOF_TYPES } from '@moot/shared';
+import { decodeJws, type ProofType, type SigningService } from '@moot/shared';
 
 export interface SecretPattern {
   name: string;
@@ -30,22 +30,34 @@ export const SECRET_PATTERNS: readonly SecretPattern[] = [
   { name: 'stripe_secret_key', re: /\b(?:sk|rk)_live_[A-Za-z0-9]{16,}/ }
 ];
 
-/**
- * Moot's signed statements look like JWTs but open nothing: they are made to be passed on. Only the signature types
- * Moot itself makes are let through. Their claims are readable, so they are scanned like the rest of the text.
- */
-function withoutProofs(text: string): string {
-  return text.replace(/\beyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, (token) => {
-    const d = decodeJws(token);
-    return d && (PROOF_TYPES as readonly string[]).includes(d.header.typ) ? ` ${JSON.stringify([d.header, d.claims])} ` : token;
-  });
-}
-
 /** Name of the first matching pattern, or null when the text looks clean. */
 export function scanForSecrets(text: string): string | null {
-  const rest = withoutProofs(text);
   for (const p of SECRET_PATTERNS) {
-    if (p.re.test(rest)) return p.name;
+    if (p.re.test(text)) return p.name;
   }
   return null;
+}
+
+/** Signed to be passed on, and they open nothing. An identity statement is not here: it is for one audience only. */
+const TRANSFERABLE: readonly ProofType[] = ['moot-message+jwt', 'moot-approval+jwt'];
+/** Proofs checked in one text. Any more are treated as the JWTs they look like. */
+const MAX_PROOFS = 10;
+
+/**
+ * scanForSecrets for a message, which may carry proofs. A token passes the JWT rule only after this Moot has verified
+ * it as its own transferable statement. Its claims are readable, so they are scanned in its place.
+ */
+export async function scanMessageText(text: string, signing: Pick<SigningService, 'verify'>): Promise<string | null> {
+  let rest = '';
+  let end = 0;
+  let checked = 0;
+  for (const m of text.matchAll(/\beyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g)) {
+    const token = m[0];
+    const d = decodeJws(token);
+    const typ = TRANSFERABLE.find((t) => t === d?.header.typ);
+    if (!d || !typ || ++checked > MAX_PROOFS || !(await signing.verify(typ, token)).ok) continue;
+    rest += `${text.slice(end, m.index)} ${JSON.stringify([d.header, d.claims])} `;
+    end = m.index + token.length;
+  }
+  return scanForSecrets(rest + text.slice(end));
 }

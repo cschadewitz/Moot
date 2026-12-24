@@ -31,6 +31,7 @@ import {
   type RequestContext,
   type Scope,
   type SettingsService,
+  type SigningService,
   type ThreadKind,
   type UpdateThreadMembersInput,
   type UpdateThreadMembersResult,
@@ -40,7 +41,7 @@ import {
 import { loadAgentRow, SYSTEM_AGENT_ID, type AgentRow } from './agents.js';
 import { admitWrite, isPaused, requireMayWrite } from './pause.js';
 import { activeAgents, changeMembers, checkGroupSize, parseIds, parseMemberChange, resolveAudience, unknownAgents, type Audience } from './groups.js';
-import { scanForSecrets } from './secret-scan.js';
+import { scanMessageText } from './secret-scan.js';
 import { checkPostSignature, SIGNED_BY } from './identity.js';
 import type { MessageSigner } from './signing.js';
 import { insertMessage, insertThread } from './store.js';
@@ -77,6 +78,7 @@ export interface MessageServiceDeps {
   notifier: Notifier;
   settings: SettingsService;
   sign: MessageSigner;
+  signing: Pick<SigningService, 'verify'>;
   /** Polling interval of wait_for_messages when LISTEN is unavailable (ms). Default 1000. */
   pollIntervalMs?: number;
   /** Safety re-check interval of wait_for_messages while LISTEN is active (ms). Default 5000. */
@@ -540,7 +542,7 @@ export function createMessageService(deps: MessageServiceDeps): CoreMessages {
     }
 
     // 4. secret scan (pattern name only, never the match)
-    const pattern = scanForSecrets(p.body) ?? (p.subject !== undefined ? scanForSecrets(p.subject) : null);
+    const pattern = (await scanMessageText(p.body, deps.signing)) ?? (p.subject !== undefined ? await scanMessageText(p.subject, deps.signing) : null);
     if (pattern) {
       throw new MootError('secret_detected', `The message looks like it contains a credential (${pattern}). Never put secrets in a message.`, {
         details: { pattern }

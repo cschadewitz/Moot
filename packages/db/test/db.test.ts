@@ -35,6 +35,29 @@ describe('migrations', () => {
   });
 });
 
+describe('0008_agent_owner', () => {
+  const upgraded = async (humans: string[]): Promise<Record<string, string | null>> => {
+    const old = await createTestDb('moot_dbpkg_0008', { until: '0008_agent_owner.sql' });
+    try {
+      await old.db.query(`INSERT INTO agents (id, display_name, provider, kind) VALUES ('ann', 'A', 'x', 'agent'), ('mail', 'M', 'x', 'service')`);
+      for (const id of humans) await old.db.query(`INSERT INTO agents (id, display_name, provider, kind) VALUES ($1, $1, 'human', 'human')`, [id]);
+      expect(await migrate(old.db)).toContain('0008_agent_owner.sql');
+      // A server built before it does not name the column.
+      await old.db.query(`INSERT INTO agents (id, display_name, provider, kind) VALUES ('new', 'N', 'x', 'agent')`);
+      await expect(old.db.query(`UPDATE agents SET owner_id = 'ann' WHERE kind = 'human'`)).rejects.toThrow('agents_human_has_no_owner');
+      const r = await old.db.query<{ id: string; owner_id: string | null }>('SELECT id, owner_id FROM agents');
+      return Object.fromEntries(r.rows.map((x) => [x.id, x.owner_id]));
+    } finally {
+      await old.drop();
+    }
+  };
+
+  it('gives existing agents to the only human, and to nobody when there are several', async () => {
+    expect(await upgraded(['pat'])).toEqual({ moot: null, pat: null, ann: 'pat', mail: 'pat', new: null });
+    expect(await upgraded(['pat', 'sam'])).toEqual({ moot: null, pat: null, sam: null, ann: null, mail: null, new: null });
+  });
+});
+
 describe('0006_groups_settings', () => {
   it('fills in sizes and expected replies for messages posted before it, and by an old server after it', async () => {
     const old = await createTestDb('moot_dbpkg_0006', { until: '0006_groups_settings.sql' });

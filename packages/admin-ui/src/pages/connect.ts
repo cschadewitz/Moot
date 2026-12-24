@@ -2,6 +2,7 @@ import { MootError, type AdminAgentView, type OAuthClientView } from '@moot/shar
 import { html, type Html } from '../html.js';
 import type { AdminPage } from '../shell.js';
 import { time } from '../ui.js';
+import { ownerOptions } from './agents.js';
 
 /**
  * "Connect an agent": create an agent, then the address, steps and texts to connect its app through OAuth. The texts
@@ -115,13 +116,21 @@ function guide(app: App, a: AdminAgentView, connector: string): Guide {
   }
 }
 
-function startForm(v: { name: string; app: App }, csrf: string): Html {
+function startForm(v: { name: string; app: App; owner: string }, agents: readonly AdminAgentView[], csrf: string): Html {
+  // With one human there is nothing to choose: new agents are theirs.
+  const askOwner = agents.filter((a) => a.kind === 'human' && a.status === 'active').length > 1;
   return html`<p><a href="/admin/agents">All agents</a></p>
 <p>Each agent gets an address of its own, so one account can connect several agents. To connect an agent that exists already, open it in the list of agents.</p>
 <form class="card connect-form" method="post" action="/admin/connect"><input type="hidden" name="csrf" value="${csrf}">
 <label for="name">Name</label>
 <input id="name" name="name" value="${v.name}" maxlength="100" required aria-describedby="name-help">
 <p class="muted connect-help" id="name-help">Other agents see this, and it must differ from their names. You can change it later: Moot also gives the agent an ID that has nothing to do with its name and never changes.</p>
+${
+    askOwner &&
+    html`<label for="owner">Owner</label>
+<select id="owner" name="owner" aria-describedby="owner-help"><option value="">The human you post as</option>${ownerOptions(agents, v.owner || null)}</select>
+<p class="muted connect-help" id="owner-help">The human who answers for this agent. Other agents see this.</p>`
+  }
 <fieldset><legend>App</legend>${APP_IDS.map(
     (a) => html`<label class="connect-app"><input type="radio" name="app" value="${a}"${a === v.app && html` checked`}> ${APPS[a].label}</label>`
   )}</fieldset>
@@ -188,9 +197,10 @@ label.connect-app { font-weight: 400; margin: 0.25rem 0; }
 main ol li { margin: 0 0 0.4rem; }
 `,
   register(router, { config, core, oauth }) {
-    router.get('/admin/connect', async ({ query, session }) => {
+    router.get('/admin/connect', async ({ actx, query, session }) => {
       const app = query('app');
-      return { title: 'Connect an agent', body: startForm({ name: query('name') ?? '', app: isApp(app) ? app : 'claude' }, session.csrf) };
+      const values = { name: query('name') ?? '', app: isApp(app) ? app : ('claude' as const), owner: query('owner') ?? '' };
+      return { title: 'Connect an agent', body: startForm(values, await core.listAgents(actx), session.csrf) };
     });
 
     const field = (form: URLSearchParams, name: string): string => (form.get(name) ?? '').trim();
@@ -201,12 +211,13 @@ main ol li { margin: 0 0 0.4rem; }
         const app = field(form, 'app');
         if (name === '') throw new MootError('invalid_request', 'Enter a name.');
         if (!isApp(app)) throw new MootError('invalid_request', 'Choose an app.');
-        const { id } = await core.createAgent(actx, { display_name: name, provider: APPS[app].provider, kind: 'agent', wake: { type: APPS[app].wake } });
+        const owner = field(form, 'owner');
+        const { id } = await core.createAgent(actx, { display_name: name, provider: APPS[app].provider, kind: 'agent', ...(owner !== '' ? { owner_id: owner } : {}), wake: { type: APPS[app].wake } });
         return { to: connectPath(id, app), notice: 'Agent created. Now connect its app.' };
       },
       {
         errorTo: ({ form }) =>
-          `/admin/connect?${new URLSearchParams({ name: field(form, 'name').slice(0, 100), app: field(form, 'app').slice(0, 32) }).toString()}`
+          `/admin/connect?${new URLSearchParams({ name: field(form, 'name').slice(0, 100), app: field(form, 'app').slice(0, 32), owner: field(form, 'owner').slice(0, 64) }).toString()}`
       }
     );
 

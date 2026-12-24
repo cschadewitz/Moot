@@ -7,6 +7,7 @@ export function adminAgent(id: string, over: Partial<AdminAgentView> = {}): Admi
     provider: 'test',
     kind: 'agent',
     description: null,
+    owner_id: null,
     can_write: true,
     can_broadcast: true,
     status: 'active',

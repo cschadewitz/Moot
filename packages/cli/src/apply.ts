@@ -56,6 +56,8 @@ export interface SeedAgent {
   provider: string;
   kind: AgentKind;
   description?: string | null;
+  /** A human that exists already or comes earlier in the file. */
+  owner_id?: string | null;
   can_write?: boolean;
   can_broadcast?: boolean;
   limits?: SeedLimits;
@@ -187,6 +189,8 @@ export function parseSeed(input: unknown, where = 'seed file'): Seed {
     };
     const description = r.nullableStr(raw, p, 'description');
     if (description !== undefined) agent.description = description;
+    const owner = r.nullableStr(raw, p, 'owner_id');
+    if (owner !== undefined) agent.owner_id = owner;
     const canWrite = r.bool(raw, p, 'can_write');
     if (canWrite !== undefined) agent.can_write = canWrite;
     const canBroadcast = r.bool(raw, p, 'can_broadcast');
@@ -305,6 +309,7 @@ export function agentPatch(seed: SeedAgent, existing: AdminAgentView): UpdateAge
   if (seed.display_name !== existing.display_name) patch.display_name = seed.display_name;
   if (seed.provider !== existing.provider) patch.provider = seed.provider;
   if (seed.description !== undefined && seed.description !== existing.description) patch.description = seed.description;
+  if (seed.owner_id !== undefined && seed.owner_id !== existing.owner_id) patch.owner_id = seed.owner_id;
   if (seed.can_write !== undefined && seed.can_write !== existing.can_write) patch.can_write = seed.can_write;
   if (seed.can_broadcast !== undefined && seed.can_broadcast !== existing.can_broadcast) patch.can_broadcast = seed.can_broadcast;
   if (seed.limits) {
@@ -374,6 +379,7 @@ export async function applySeed(admin: MootAdminClient, seed: Seed, opts: ApplyO
           kind: agent.kind
         };
         if (agent.description !== undefined) input.description = agent.description;
+        if (agent.owner_id !== undefined) input.owner_id = agent.owner_id;
         if (agent.can_write !== undefined) input.can_write = agent.can_write;
         if (agent.can_broadcast !== undefined) input.can_broadcast = agent.can_broadcast;
         if (agent.limits) input.limits = agent.limits;

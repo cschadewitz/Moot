@@ -102,12 +102,13 @@ function latencyHint(row: AgentRow): string {
   }
 }
 
-function toAgentView(row: AgentRow, allPaused: boolean): AgentView {
+function toAgentView(row: AgentRow & { owner_name: string | null }, allPaused: boolean): AgentView {
   const v: AgentView = {
     id: row.id,
     name: row.display_name,
     provider: row.provider,
     kind: row.kind,
+    owner: row.owner_id === null ? null : { id: row.owner_id, name: row.owner_name ?? row.owner_id },
     can_write: row.can_write,
     can_broadcast: row.can_broadcast,
     paused: isPaused(row, allPaused),
@@ -734,7 +735,10 @@ export function createMessageService(deps: MessageServiceDeps): CoreMessages {
     async listAgents(ctx: RequestContext): Promise<ListAgentsResult> {
       return audited(ctx, 'agents.list', async () => {
         requireScope(ctx, 'moot:read');
-        const r = await db.query<AgentRow>(`SELECT * FROM agents WHERE status = 'active' ORDER BY id`);
+        const r = await db.query<AgentRow & { owner_name: string | null }>(
+          `SELECT a.*, o.display_name AS owner_name FROM agents a LEFT JOIN agents o ON o.id = a.owner_id
+            WHERE a.status = 'active' ORDER BY a.id`
+        );
         const { paused } = await deps.settings.get();
         return { agents: r.rows.map((row) => toAgentView(row, paused)) };
       });

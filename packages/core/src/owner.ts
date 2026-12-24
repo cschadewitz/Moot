@@ -2,6 +2,7 @@ import {
   LIMITS,
   MootError,
   THREAD_KINDS,
+  isMootError,
   type AdminContext,
   type AdminListThreadsQuery,
   type Db,
@@ -66,8 +67,8 @@ export interface OwnerPostDeps {
 }
 
 /** The human agent the owner posts as: the setting, else the only active human. */
-async function ownerAgent(db: Db, settings: SettingsService): Promise<AgentRow> {
-  const { owner_agent_id: id } = await settings.get();
+export async function ownerAgent(db: Queryable, settings: Pick<SettingsService, 'get'>): Promise<AgentRow> {
+  const { owner_agent_id: id } = await settings.get(db);
   if (id !== null) {
     const row = await loadAgentRow(db, id);
     if (row && row.kind === 'human' && row.status === 'active') return row;
@@ -80,6 +81,19 @@ async function ownerAgent(db: Db, settings: SettingsService): Promise<AgentRow> 
       ? 'There is no active human agent to post as. Add one, then choose it under "You post as" in Settings.'
       : 'There are several human agents. Choose the one you post as in Settings.'
   );
+}
+
+/**
+ * The owner a new agent gets when none is named: the human the owner posts as. Null when that is not clear, which is no
+ * reason to refuse the agent.
+ */
+export async function defaultOwnerId(db: Queryable, settings: Pick<SettingsService, 'get'>): Promise<string | null> {
+  try {
+    return (await ownerAgent(db, settings)).id;
+  } catch (err) {
+    if (isMootError(err)) return null;
+    throw err;
+  }
 }
 
 /** Post as the owner's human agent through the normal rules, joining the thread first when needed. */

@@ -11,7 +11,7 @@ import type {
   UpdateAgentInput,
   WakeConfigInput
 } from '@moot/shared';
-import { agentPatch, wakeNeedsUpdate } from '../src/apply.js';
+import { agentPatch, parseSeed, wakeNeedsUpdate } from '../src/apply.js';
 import { envFor, FakeServer, run, type RecordedRequest } from './helpers.js';
 import { adminAgent, credential, ingestSource } from './fixtures.js';
 
@@ -287,6 +287,17 @@ describe('admin apply: idempotency', () => {
     expect(writesOf(s.requests)).toEqual(['PATCH /admin/v1/agents/grok', 'PUT /admin/v1/agents/grok/wake']);
     expect(s.requests.find((q) => q.method === 'PATCH')!.body).toEqual({ display_name: 'Grok Bot', description: 'Howl', limits: { posts_per_hour: 30 } });
     expect(JSON.parse(r.stdout).agents).toEqual([{ id: 'grok', result: 'updated', wake: 'set' }]);
+  });
+
+  it('owner_id: sent on create and PATCHed only when it differs', async () => {
+    const patch = (seed: { owner_id?: string | null }, owner_id: string | null) =>
+      agentPatch({ id: 'grok', display_name: 'GROK', provider: 'test', kind: 'agent', ...seed }, adminAgent('grok', { owner_id }));
+    expect(patch({}, 'casey')).toEqual({});
+    expect(patch({ owner_id: 'casey' }, 'casey')).toEqual({});
+    expect(patch({ owner_id: 'casey' }, null)).toEqual({ owner_id: 'casey' });
+    expect(patch({ owner_id: null }, 'casey')).toEqual({ owner_id: null });
+    expect(parseSeed({ agents: [{ id: 'a', display_name: 'A', provider: 'p', kind: 'agent', owner_id: 'casey' }] }).agents[0]).toMatchObject({ owner_id: 'casey' });
+    expect(() => parseSeed({ agents: [{ id: 'a', display_name: 'A', provider: 'p', kind: 'agent', owner_id: 5 }] })).toThrow('owner_id');
   });
 
   it('can_broadcast: sent on create and PATCHed only when it differs; paused is not a seed field', async () => {

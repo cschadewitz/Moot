@@ -68,6 +68,7 @@ interface AgentRow {
   provider: string;
   kind: 'agent' | 'human' | 'service';
   description: string | null;
+  owner_id: string | null;
   can_write: boolean;
   can_broadcast: boolean;
   paused_at: Date | null;
@@ -98,6 +99,7 @@ export class DbAgents implements AgentDirectory {
       provider: r.provider,
       kind: r.kind,
       description: r.description,
+      ownerId: r.owner_id,
       canWrite: r.can_write,
       canBroadcast: r.can_broadcast,
       pausedAt: r.paused_at ? r.paused_at.toISOString() : null,

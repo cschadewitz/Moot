@@ -21,7 +21,7 @@ import {
   serverInstructions,
   SUPPORTED_PROTOCOL_VERSIONS
 } from './protocol.js';
-import { TOOLS } from './tools.js';
+import { toolsFor } from './tools.js';
 
 type RpcId = string | number | null;
 
@@ -160,7 +160,7 @@ export async function handleMcp(c: Context, rt: ApiRuntime): Promise<Response> {
           protocolVersion: isSupportedVersion(requested) ? requested : FALLBACK_PROTOCOL_VERSION,
           capabilities: serverCapabilities(),
           serverInfo: serverInfo(addressedAgent),
-          instructions: serverInstructions(addressedAgent)
+          instructions: serverInstructions(addressedAgent, principal.canUseApprovals)
         });
       }
       case 'ping':
@@ -169,13 +169,13 @@ export async function handleMcp(c: Context, rt: ApiRuntime): Promise<Response> {
         return ok(id, {
           supportedVersions: [...SUPPORTED_PROTOCOL_VERSIONS],
           capabilities: serverCapabilities(),
-          instructions: serverInstructions(addressedAgent),
+          instructions: serverInstructions(addressedAgent, principal.canUseApprovals),
           ttlMs: LIST_TTL_MS,
           cacheScope: LIST_CACHE_SCOPE,
           _meta: { [META_SERVER_INFO_KEY]: serverInfo(addressedAgent) }
         });
       case 'tools/list':
-        return ok(id, { tools: TOOLS, ttlMs: LIST_TTL_MS, cacheScope: LIST_CACHE_SCOPE });
+        return ok(id, { tools: toolsFor(principal.canUseApprovals), ttlMs: LIST_TTL_MS, cacheScope: LIST_CACHE_SCOPE });
       case 'tools/call':
         return await callTool(rt, ctx, id, params, req.signal, addressedAgent);
       case 'events/list':

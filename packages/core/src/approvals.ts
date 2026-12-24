@@ -41,10 +41,11 @@ interface ApprovalRow {
   id: string;
   agent_id: string;
   owner_id: string;
+  owner_version: number;
   action: string;
   action_sha256: string;
   message_id: string | null;
-  status: Exclude<ApprovalStatus, 'expired'>;
+  status: Exclude<ApprovalStatus, 'expired' | 'void'>;
   created_at: Date;
   expires_at: Date;
   decided_at: Date | null;
@@ -54,13 +55,14 @@ interface ApprovalRow {
 
 interface ApprovalViewRow extends ApprovalRow {
   agent_name: string;
+  current_owner_version: number;
   owner_name: string;
   thread_id: string | null;
   from_id: string | null;
   from_name: string | null;
 }
 
-const VIEW_SQL = `SELECT p.*, a.display_name AS agent_name, o.display_name AS owner_name,
+const VIEW_SQL = `SELECT p.*, a.display_name AS agent_name, a.owner_version AS current_owner_version, o.display_name AS owner_name,
        m.thread_id, m.from_agent AS from_id, f.display_name AS from_name
   FROM approvals p
   JOIN agents a ON a.id = p.agent_id
@@ -68,12 +70,15 @@ const VIEW_SQL = `SELECT p.*, a.display_name AS agent_name, o.display_name AS ow
   LEFT JOIN messages m ON m.id = p.message_id
   LEFT JOIN agents f ON f.id = m.from_agent`;
 
-function statusAt(r: Pick<ApprovalRow, 'status' | 'expires_at'>, now: Date): ApprovalStatus {
-  return (r.status === 'pending' || r.status === 'approved') && r.expires_at <= now ? 'expired' : r.status;
+/** `ownerVersion`: the agent's current agents.owner_version. */
+function statusAt(r: Pick<ApprovalRow, 'status' | 'expires_at' | 'owner_version'>, ownerVersion: number, now: Date): ApprovalStatus {
+  if (r.status !== 'pending' && r.status !== 'approved') return r.status;
+  if (r.owner_version !== ownerVersion) return 'void';
+  return r.expires_at <= now ? 'expired' : r.status;
 }
 
 function toView(r: ApprovalViewRow, now: Date): ApprovalView {
-  const status = statusAt(r, now);
+  const status = statusAt(r, r.current_owner_version, now);
   return {
     id: r.id,
     agent: { id: r.agent_id, name: r.agent_name },
@@ -97,9 +102,16 @@ const NOT_AUTHORIZED: Record<ApprovalStatus, string> = {
   approved: 'This approval cannot be used.',
   denied: 'Your owner denied this request.',
   withdrawn: 'Your owner took this approval back.',
+  void: 'Your owner was changed after you asked, so this no longer counts. Ask again if the action is still needed.',
   used: 'This approval was already used. Each one works once: ask again if the action must be repeated.',
   expired: 'This request or approval has lapsed. Ask again if the action is still needed.'
 };
+
+function requireEnabled(agent: AgentRow): void {
+  if (!agent.can_use_approvals) {
+    throw new MootError('forbidden', 'Approvals through Moot are off for this agent. Your owner can turn them on for you on the Moot admin page. Until then, get the approval from your user outside Moot.');
+  }
+}
 
 export interface ApprovalDeps {
   db: Db;
@@ -150,6 +162,7 @@ export function createApprovals(deps: ApprovalDeps): { service: ApprovalService;
           // One at a time per agent, for the count and for the search for the same request.
           await lockSender(tx, me);
           const { agent } = await admitWrite(tx, me, settings);
+          requireEnabled(agent);
           const owner = await activeOwner(tx, agent);
           if (!owner) throw new MootError('conflict', 'Nobody is recorded as your owner, or your owner is disabled, so nobody can approve this. Your owner can set it on the Moot admin page, under Agents.');
           if (messageId !== null) {
@@ -157,16 +170,16 @@ export function createApprovals(deps: ApprovalDeps): { service: ApprovalService;
             if (m.rowCount === 0) throw invalid('message_id must be a message you received');
           }
           const hash = sha256Hex(action);
-          const open = await tx.query<ApprovalRow>(`SELECT * FROM approvals WHERE agent_id = $1 AND status = 'pending' AND expires_at > now()`, [me]);
-          const same = open.rows.find((r) => r.action_sha256 === hash && r.owner_id === owner.id && r.message_id === messageId);
+          const open = await tx.query<ApprovalRow>(`SELECT * FROM approvals WHERE agent_id = $1 AND status = 'pending' AND expires_at > now() AND owner_version = $2`, [me, agent.owner_version]);
+          const same = open.rows.find((r) => r.action_sha256 === hash && r.message_id === messageId);
           if (same) return { row: same, owner };
           if (open.rows.length >= LIMITS.maxOpenApprovals) {
             throw new MootError('conflict', `You already have ${LIMITS.maxOpenApprovals} requests your owner has not decided. Wait until some are decided or lapse.`);
           }
           const ins = await tx.query<ApprovalRow>(
-            `INSERT INTO approvals (id, agent_id, owner_id, action, action_sha256, message_id, expires_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`,
-            [newApprovalId(), me, owner.id, action, hash, messageId, new Date(Date.now() + LIMITS.approvalRequestTtlMs)]
+            `INSERT INTO approvals (id, agent_id, owner_id, owner_version, action, action_sha256, message_id, expires_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *`,
+            [newApprovalId(), me, owner.id, agent.owner_version, action, hash, messageId, new Date(Date.now() + LIMITS.approvalRequestTtlMs)]
           );
           return { row: ins.rows[0]!, owner };
         });
@@ -206,6 +219,7 @@ export function createApprovals(deps: ApprovalDeps): { service: ApprovalService;
 
         return db.transaction(async (tx) => {
           const { agent } = await admitWrite(tx, me, settings);
+          requireEnabled(agent);
           const owner = await activeOwner(tx, agent);
           const r = await tx.query<ApprovalRow>('SELECT * FROM approvals WHERE id = $1 AND agent_id = $2 FOR UPDATE', [id, me]);
           const row = r.rows[0];
@@ -213,15 +227,15 @@ export function createApprovals(deps: ApprovalDeps): { service: ApprovalService;
 
           const refuse = (status: ApprovalStatus, reason: string): { result: UseApprovalResult; target: string; error: string } => ({
             target: row.id,
-            error: status === 'approved' ? 'owner_changed' : status,
+            error: status === 'approved' ? 'owner_inactive' : status,
             result: { authorized: false, approval_id: row.id, status, reason }
           });
           // Read after the lock: waiting for it must not let an approval outlive its time.
           const now = new Date();
-          const status = statusAt(row, now);
+          const status = statusAt(row, agent.owner_version, now);
           if (status !== 'approved') return refuse(status, NOT_AUTHORIZED[status]);
-          if (!owner || owner.id !== row.owner_id) {
-            return refuse('approved', 'The person who approved this is no longer your active owner. Ask again.');
+          if (!owner) {
+            return refuse('approved', 'Your owner is disabled, so this does not count.');
           }
           await tx.query(`UPDATE approvals SET status = 'used', used_at = $2 WHERE id = $1`, [row.id, now]);
           return {
@@ -252,7 +266,7 @@ export function createApprovals(deps: ApprovalDeps): { service: ApprovalService;
   }
 
   /** Change one request as the signed-in owner. Locks settings, the agent, its owner, then the request, as useApproval does. */
-  async function change(ctx: AdminContext, id: string, verb: 'approve' | 'deny' | 'withdraw', fn: (tx: Queryable, row: ApprovalRow, actor: string) => Promise<void>): Promise<ApprovalView> {
+  async function change(ctx: AdminContext, id: string, verb: 'approve' | 'deny' | 'withdraw', fn: (tx: Queryable, row: ApprovalRow, status: ApprovalStatus, actor: string) => Promise<void>): Promise<ApprovalView> {
     const entry = { agentId: null, action: `admin.approval.${verb}`, target: id, ip: ctx.ip ?? null, channel: 'admin' as const };
     try {
       const actor = requireOwnerSession(ctx);
@@ -265,16 +279,13 @@ export function createApprovals(deps: ApprovalDeps): { service: ApprovalService;
         if ((await lockActiveHuman(tx, me.id)) === null) throw new MootError('forbidden', `${me.display_name} is disabled, so nobody can decide for them.`);
         const row = (await tx.query<ApprovalRow>('SELECT * FROM approvals WHERE id = $1 FOR UPDATE', [id])).rows[0];
         if (!row) throw new MootError('not_found', 'There is no such approval request.');
-        if (row.owner_id !== me.id || agent.owner_id !== me.id) {
+        if (agent.owner_id !== me.id) {
           const owner = agent.owner_id === null ? null : await loadAgentRow(tx, agent.owner_id);
-          throw new MootError(
-            'forbidden',
-            `You are signed in as ${me.display_name}, but ${
-              agent.owner_id === me.id ? `${agent.display_name} had another owner when it asked. It has to ask again.` : `the owner of ${agent.display_name} is ${owner?.display_name ?? 'not recorded'}.`
-            }`
-          );
+          throw new MootError('forbidden', `You are signed in as ${me.display_name}, but the owner of ${agent.display_name} is ${owner?.display_name ?? 'not recorded'}.`);
         }
-        await fn(tx, row, actor);
+        const status = statusAt(row, agent.owner_version, new Date());
+        if (status === 'void') throw new MootError('conflict', `The owner of ${agent.display_name} was changed after it asked. It has to ask again.`);
+        await fn(tx, row, status, actor);
       });
       await audit.record({ ...entry, ok: true });
     } catch (e) {
@@ -287,7 +298,7 @@ export function createApprovals(deps: ApprovalDeps): { service: ApprovalService;
   const admin: ApprovalAdmin = {
     async list(_ctx, q) {
       const limit = optClampedInt(q.limit, 'limit', 1, 200) ?? 50;
-      const isOpen = `(p.status IN ('pending', 'approved') AND p.expires_at > now())`;
+      const isOpen = `(p.status IN ('pending', 'approved') AND p.expires_at > now() AND p.owner_version = a.owner_version)`;
       const r = await db.query<ApprovalViewRow>(`${VIEW_SQL} WHERE ${q.open ? isOpen : `NOT ${isOpen}`} ORDER BY p.created_at DESC, p.id DESC LIMIT $1`, [limit]);
       const now = new Date();
       return r.rows.map((x) => toView(x, now));
@@ -296,9 +307,8 @@ export function createApprovals(deps: ApprovalDeps): { service: ApprovalService;
 
     async decide(ctx, id, decision) {
       if (decision !== 'approve' && decision !== 'deny') throw invalid('decision must be approve or deny');
-      return change(ctx, id, decision, async (tx, row, actor) => {
+      return change(ctx, id, decision, async (tx, row, status, actor) => {
         const now = new Date();
-        const status = statusAt(row, now);
         if (status !== 'pending') throw new MootError('conflict', status === 'expired' ? 'This request has lapsed. The agent has to ask again.' : `This request was already decided: ${status}.`);
         if (decision === 'deny') {
           await tx.query(`UPDATE approvals SET status = 'denied', decided_at = $2, decided_by = $3 WHERE id = $1`, [id, now, actor]);
@@ -319,8 +329,7 @@ export function createApprovals(deps: ApprovalDeps): { service: ApprovalService;
     },
 
     withdraw: (ctx, id) =>
-      change(ctx, id, 'withdraw', async (tx, row) => {
-        const status = statusAt(row, new Date());
+      change(ctx, id, 'withdraw', async (tx, _row, status) => {
         if (status !== 'approved') throw new MootError('conflict', status === 'used' ? 'The agent has already used this approval.' : `There is nothing to withdraw: this request is ${status}.`);
         await tx.query(`UPDATE approvals SET status = 'withdrawn' WHERE id = $1`, [id]);
       })

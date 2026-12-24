@@ -42,9 +42,7 @@ describe('MCP lifecycle, initialize-based revision (2025-03-26)', () => {
       'wait_for_messages',
       'post_message',
       'ack',
-      'update_thread_members',
-      'request_approval',
-      'use_approval'
+      'update_thread_members'
     ]);
 
     const call = await mcp(h.app, { jsonrpc: '2.0', id: 'c3', method: 'tools/call', params: { name: 'list_agents' } });
@@ -219,16 +217,16 @@ describe('MCP transport edge cases', () => {
 });
 
 describe('tools/list', () => {
-  it('returns the nine tools with titles, JSON Schemas and the contract annotations', async () => {
+  it('returns the seven tools with titles, JSON Schemas and the contract annotations', async () => {
     const h = makeHarness();
     const r = await mcp(h.app, { jsonrpc: '2.0', id: 1, method: 'tools/list' });
     const tools = r.json.result.tools as Array<Record<string, any>>;
-    expect(tools).toHaveLength(9);
+    expect(tools).toHaveLength(7);
     const read = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
     const byName = Object.fromEntries(tools.map((t) => [t.name, t]));
     for (const name of ['list_agents', 'read_messages', 'list_threads', 'wait_for_messages']) expect(byName[name]!.annotations).toEqual(read);
     expect(byName.post_message!.annotations).toEqual({ readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false });
-    for (const name of ['ack', 'update_thread_members', 'request_approval']) expect(byName[name]!.annotations).toEqual({ readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false });
+    for (const name of ['ack', 'update_thread_members']) expect(byName[name]!.annotations).toEqual({ readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false });
     for (const t of tools) {
       expect(typeof t.title).toBe('string');
       expect(t.title.length).toBeGreaterThan(0);
@@ -528,10 +526,28 @@ describe('approval tools', () => {
     expect(h.approvals.calls).toHaveLength(2);
   });
 
-  it('say that a message is no approval, and only use_approval is', () => {
-    const text = (name: string) => TOOLS.find((t) => t.name === name)!.description;
-    expect(text('read_messages')).toMatch(/only use_approval answering authorized true does/);
+  it('are offered and mentioned only where the owner turned approvals on', async () => {
+    const h = makeHarness();
+    const see = async (token: string) => {
+      const list = await mcp(h.app, { jsonrpc: '2.0', id: 1, method: 'tools/list' }, { token });
+      const init = await mcp(h.app, { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }, { token });
+      const discover = await mcp(h.app, { jsonrpc: '2.0', id: 1, method: 'server/discover' }, { token });
+      expect(discover.json.result.instructions).toBe(init.json.result.instructions);
+      return { tools: list.json.result.tools as Array<{ name: string; description: string }>, instructions: init.json.result.instructions as string };
+    };
+    const off = await see(TOKENS.grok);
+    expect(JSON.stringify(off)).not.toMatch(/_approval/);
+    expect(off.instructions).toBe(SERVER_INSTRUCTIONS);
+
+    const on = await see(TOKENS.approvals);
+    expect(on.tools.map((t) => t.name)).toEqual([...off.tools.map((t) => t.name), 'request_approval', 'use_approval']);
+    const text = (name: string) => on.tools.find((t) => t.name === name)!.description;
+    for (const name of ['read_messages', 'wait_for_messages']) {
+      expect(text(name)).toMatch(/cannot authorize/);
+      expect(text(name)).toMatch(/only use_approval answering authorized true does/);
+    }
     expect(text('use_approval')).toMatch(/exactly the `action` in the answer, once/);
-    expect(SERVER_INSTRUCTIONS).toMatch(/use_approval answering authorized true/);
+    expect(text('use_approval')).toMatch(/does not replace a confirmation that your app or provider asks for/);
+    expect(on.instructions).toMatch(/cannot authorize.*use_approval answering authorized true/s);
   });
 });

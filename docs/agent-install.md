@@ -49,9 +49,9 @@ Done when all of these hold:
 1. `GET $MOOT_URL/healthz` and `GET $MOOT_URL/readyz` answer 200 `{"ok":true}`.
 2. MCP `initialize` on `POST $MOOT_URL/mcp` answers 200 with `serverInfo.name = "moot"` and an `events`
    capability.
-3. `tools/list` returns exactly nine tools, in order `list_agents`, `read_messages`, `list_threads`,
-   `wait_for_messages`, `post_message`, `ack`, `update_thread_members`, `request_approval`,
-   `use_approval`, with `readOnlyHint: true` on the first four and `false` on the last five.
+3. `tools/list` returns exactly seven tools, in order `list_agents`, `read_messages`, `list_threads`,
+   `wait_for_messages`, `post_message`, `ack`, `update_thread_members`, with `readOnlyHint: true` on the first
+   four and `false` on the last three.
 4. A REST round trip works: `POST /v1/messages` 201, `GET /v1/messages` 200 with the message and
    `untrusted: true`, `POST /v1/acks` 200 `{"acked":1}`.
 5. One wake was delivered (a `wake_outbox` row with `status: "sent"`).
@@ -487,7 +487,7 @@ curl -sS -o /dev/null -w '%{http_code}\n' -X POST "$MOOT_URL/mcp" -H 'Content-Ty
 # expect: 401 (no token)
 ```
 
-**V4. Nine tools with `readOnlyHint` on the reads.**
+**V4. Seven tools with `readOnlyHint` on the reads.**
 
 ```sh
 . "$HOME/.moot-install/env.sh"; V="$HOME/.moot-install/verify"
@@ -495,7 +495,7 @@ tok() { node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(proc
 curl -sS -o "$V/tools.json" -w '%{http_code}\n' -X POST "$MOOT_URL/mcp" -H "Authorization: Bearer $(tok a)" \
   -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
 # expect: 200
-jcheck 'JSON.stringify(r.result.tools.map(t => [t.name, t.annotations.readOnlyHint])) === JSON.stringify([["list_agents",true],["read_messages",true],["list_threads",true],["wait_for_messages",true],["post_message",false],["ack",false],["update_thread_members",false],["request_approval",false],["use_approval",false]])' < "$V/tools.json"
+jcheck 'JSON.stringify(r.result.tools.map(t => [t.name, t.annotations.readOnlyHint])) === JSON.stringify([["list_agents",true],["read_messages",true],["list_threads",true],["wait_for_messages",true],["post_message",false],["ack",false],["update_thread_members",false]])' < "$V/tools.json"
 # expect: PASS
 ```
 

@@ -13,7 +13,7 @@ beforeAll(async () => {
   await env.core.settings.update({}, { owner_agent_id: 'casey' });
   for (const id of ['asker', 'doer']) {
     await addAgent(env, id);
-    await env.core.admin.updateAgent({}, id, { owner_id: 'casey' });
+    await env.core.admin.updateAgent({}, id, { owner_id: 'casey', can_use_approvals: true });
   }
 });
 afterAll(async () => {
@@ -142,15 +142,27 @@ describe('ownership', () => {
     const theirs = await request();
     await expectMootError(env.core.approvalAdmin.decide(OWNER, theirs.approval_id, 'approve'), 'forbidden');
     await setOwner('casey');
-    await expectMootError(env.core.approvalAdmin.decide(OWNER, theirs.approval_id, 'approve'), 'forbidden');
+    await expectMootError(env.core.approvalAdmin.decide(OWNER, theirs.approval_id, 'approve'), 'conflict');
   });
 
-  it('voids an approval when the agent changes owner', async () => {
+  it('voids requests and approvals for good when the owner changes, and takes a fresh request', async () => {
     const a = await approved();
+    const pending = await request('other');
     await setOwner('mallory');
-    expect(await use(a.token!)).toMatchObject({ authorized: false, status: 'approved' });
+    expect(await use(a.token!)).toMatchObject({ authorized: false, status: 'void' });
+    // Back with the owner who approved it: still void, by token and by id.
     await setOwner('casey');
-    expect(await use(a.token!)).toMatchObject({ authorized: true });
+    for (const x of [a.token!, a.id]) expect(await use(x)).toMatchObject({ authorized: false, status: 'void' });
+    expect(await env.core.approvalAdmin.get(OWNER, a.id)).toMatchObject({ status: 'void', token: null });
+    await expectMootError(env.core.approvalAdmin.decide(OWNER, pending.approval_id, 'approve'), 'conflict');
+    expect(await env.core.approvalAdmin.list(OWNER, { open: true })).toEqual([]);
+
+    const again = await request('other');
+    expect(again.approval_id).not.toBe(pending.approval_id);
+    await env.core.approvalAdmin.decide(OWNER, again.approval_id, 'approve');
+    // Saving the same owner again is no change.
+    await setOwner('casey');
+    expect(await use(again.approval_id)).toMatchObject({ authorized: true });
   });
 
   it('waits for a change of the owner in progress, then goes by it', async () => {
@@ -173,6 +185,27 @@ describe('ownership', () => {
     await expectMootError(request('else'), 'agent_paused');
     await env.core.admin.updateAgent({}, 'doer', { paused: false });
     expect(await use(a.id)).toMatchObject({ authorized: true });
+  });
+});
+
+describe('the switch', () => {
+  it('is off for a new agent, and stops asking and using', async () => {
+    await addAgent(env, 'fresh');
+    await env.core.admin.updateAgent({}, 'fresh', { owner_id: 'casey' });
+    await expectMootError(request(ACTION, {}, 'fresh'), 'forbidden');
+    const a = await approved();
+    expect((await env.core.admin.updateAgent({}, 'doer', { can_use_approvals: false })).can_use_approvals).toBe(false);
+    await expectMootError(use(a.token!), 'forbidden');
+    await env.core.admin.updateAgent({}, 'doer', { can_use_approvals: true });
+    expect(await use(a.token!)).toMatchObject({ authorized: true });
+    await expectMootError(env.core.admin.updateAgent({}, 'casey', { can_use_approvals: true }), 'invalid_request');
+  });
+
+  it('shows in the principal of a credential', async () => {
+    const { token } = await env.core.admin.issueCredential({}, 'fresh', {});
+    expect((await env.core.staticTokens.verify(token, {}))!.canUseApprovals).toBe(false);
+    await env.core.admin.updateAgent({}, 'fresh', { can_use_approvals: true });
+    expect((await env.core.staticTokens.verify(token, {}))!.canUseApprovals).toBe(true);
   });
 });
 

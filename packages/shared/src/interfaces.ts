@@ -195,6 +195,8 @@ export interface AdminAgentView {
   owner_id: string | null;
   can_write: boolean;
   can_broadcast: boolean;
+  /** May ask its owner for approvals through Moot (contracts/approvals.md). */
+  can_use_approvals: boolean;
   status: AgentStatus;
   paused_at: string | null;
   wake: {
@@ -248,6 +250,7 @@ export interface UpdateAgentInput {
   owner_id?: string | null;
   can_write?: boolean;
   can_broadcast?: boolean;
+  can_use_approvals?: boolean;
   status?: AgentStatus;
   /** true pauses the agent, false resumes it. */
   paused?: boolean;

@@ -193,6 +193,7 @@ export const UpdateAgentSchema = z.object({
   owner_id: nullableString().optional(),
   can_write: boolField().optional(),
   can_broadcast: boolField().optional(),
+  can_use_approvals: boolField().optional(),
   status: enumField(['active', 'disabled'] as const).optional(),
   paused: boolField().optional(),
   limits: LimitsSchema.optional()

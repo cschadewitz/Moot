@@ -43,6 +43,8 @@ export interface Principal {
   agentId: string;
   agentKind: AgentKind;
   canWrite: boolean;
+  /** Mirrors agents.can_use_approvals, for what the MCP server offers. Core checks the agent itself. Absent means off. */
+  canUseApprovals?: boolean;
   authType: 'static' | 'oauth';
   /** credentials.id for static tokens, null for OAuth. */
   credentialId: string | null;
@@ -72,6 +74,8 @@ export interface Agent {
   canWrite: boolean;
   /** May start broadcast threads. */
   canBroadcast: boolean;
+  /** May ask its owner for approvals through Moot and use them. Off by default. */
+  canUseApprovals: boolean;
   status: AgentStatus;
   /** Set while the agent is paused: it can read but not post, and is not woken. */
   pausedAt: string | null;
@@ -257,8 +261,8 @@ export interface ListThreadsResult {
 // Owner approvals (contracts/approvals.md)
 // ---------------------------------------------------------------------------
 
-/** `expired` is worked out from the time; the others are stored. */
-export type ApprovalStatus = 'pending' | 'approved' | 'denied' | 'withdrawn' | 'used' | 'expired';
+/** `expired` and `void` (the agent's owner was changed since) are worked out; the others are stored. */
+export type ApprovalStatus = 'pending' | 'approved' | 'denied' | 'withdrawn' | 'used' | 'expired' | 'void';
 
 export interface RequestApprovalInput {
   /** Exactly what the caller will do if its owner approves. */

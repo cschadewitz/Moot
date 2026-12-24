@@ -25,6 +25,8 @@ export interface AgentRow {
   owner_id: string | null;
   can_write: boolean;
   can_broadcast: boolean;
+  can_use_approvals: boolean;
+  owner_version: number;
   status: AgentStatus;
   paused_at: Date | null;
   wake_type: WakeType;
@@ -54,6 +56,7 @@ export function toAgent(r: AgentRow): Agent {
     ownerId: r.owner_id,
     canWrite: r.can_write,
     canBroadcast: r.can_broadcast,
+    canUseApprovals: r.can_use_approvals,
     status: r.status,
     pausedAt: iso(r.paused_at),
     wake: {
@@ -86,6 +89,7 @@ export function toAdminAgentView(r: AgentRow): AdminAgentView {
     owner_id: r.owner_id,
     can_write: r.can_write,
     can_broadcast: r.can_broadcast,
+    can_use_approvals: r.can_use_approvals,
     status: r.status,
     paused_at: iso(r.paused_at),
     wake: {

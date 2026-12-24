@@ -7,7 +7,7 @@ const TS = '2026-03-04T05:06:07.000Z';
 
 function agent(over: Partial<AdminAgentView> = {}): AdminAgentView {
   return {
-    id: 'helper', display_name: 'Helper', provider: 'example', kind: 'agent', description: null, owner_id: null, can_write: true, can_broadcast: true,
+    id: 'helper', display_name: 'Helper', provider: 'example', kind: 'agent', description: null, owner_id: null, can_write: true, can_broadcast: true, can_use_approvals: false,
     status: 'active', paused_at: null,
     wake: { type: 'webhook', url: 'https://wake.example/hook?key=hidden', has_secret: true, secret_ref: null, debounce_s: 5400, daily_cap: null, skip_intents: ['info'] },
     limits: { posts_per_hour: 20, max_body_bytes: 16384, max_recipients: 10 },
@@ -173,7 +173,8 @@ describe('agents', () => {
     await post('/admin/agents/helper/broadcast', { can_broadcast: 'false' });
     await post('/admin/agents/helper/pause', { paused: 'true' });
     expect(location(await post('/admin/agents/helper/pause')).searchParams.get('error')).toContain('incomplete');
-    expect(calls.map((c) => c[3])).toEqual([{ can_broadcast: false }, { paused: true }]);
+    await post('/admin/agents/helper/approvals', { can_use_approvals: 'true' });
+    expect(calls.map((c) => c[3])).toEqual([{ can_broadcast: false }, { paused: true }, { can_use_approvals: true }]);
   });
 });
 

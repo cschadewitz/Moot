@@ -201,6 +201,7 @@ export function createCoreAdmin(
       field('owner_id', (r) => r.owner_id),
       field('can_write', (r) => r.can_write),
       field('can_broadcast', (r) => r.can_broadcast),
+      field('can_use_approvals', (r) => r.can_use_approvals),
       field('status', (r) => r.status),
       field('paused', (r) => r.paused_at !== null),
       field('limits.posts_per_hour', (r) => r.posts_per_hour),
@@ -450,6 +451,10 @@ export function createCoreAdmin(
         if (o.owner_id !== undefined && o.owner_id !== current.owner_id) set('owner_id', await requireOwner(tx, current.kind, o.owner_id));
         if (o.can_write !== undefined) set('can_write', requireBool(o.can_write, 'can_write'));
         if (o.can_broadcast !== undefined) set('can_broadcast', requireBool(o.can_broadcast, 'can_broadcast'));
+        if (o.can_use_approvals !== undefined) {
+          if (current.kind === 'human') throw invalid('Only agents and services ask for approvals');
+          set('can_use_approvals', requireBool(o.can_use_approvals, 'can_use_approvals'));
+        }
         if (o.status !== undefined) {
           if (typeof o.status !== 'string' || !(STATUSES as readonly string[]).includes(o.status)) throw invalid('status must be active or disabled');
           set('status', o.status);

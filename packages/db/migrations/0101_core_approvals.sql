@@ -5,8 +5,9 @@
 CREATE TABLE IF NOT EXISTS approvals (
   id             text PRIMARY KEY,
   agent_id       text NOT NULL REFERENCES agents(id),
-  -- The agent's owner when it asked. An approval is void once the agent has another owner.
+  -- The agent's owner when it asked, and agents.owner_version then. Void once that number has changed.
   owner_id       text NOT NULL REFERENCES agents(id),
+  owner_version  integer NOT NULL,
   action         text NOT NULL,
   action_sha256  text NOT NULL,
   -- The message that asked for the action, when the agent named one it received.

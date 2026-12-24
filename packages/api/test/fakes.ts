@@ -79,6 +79,8 @@ export const TOKENS = {
   grok: 'moot_sk_grok_all_scopes',
   /** Can write, but the credential only carries moot:read (step-up case). */
   readScope: 'moot_sk_read_scope_only',
+  /** Like grok, with approvals turned on. */
+  approvals: 'moot_sk_approvals_on',
   /** Read and write, no moot:events. */
   noEvents: 'moot_sk_no_events_scope',
   /** OAuth, read-only agent (can_write false), read + events. */
@@ -87,6 +89,7 @@ export const TOKENS = {
 
 export const PRINCIPALS: Record<string, Principal> = {
   [TOKENS.grok]: principal(),
+  [TOKENS.approvals]: principal({ canUseApprovals: true }),
   [TOKENS.readScope]: principal({ agentId: 'duet', scopes: ['moot:read'] }),
   [TOKENS.noEvents]: principal({ agentId: 'duet', scopes: ['moot:read', 'moot:write'] }),
   [TOKENS.dot]: principal({
@@ -266,6 +269,7 @@ export function adminAgent(id: string): AdminAgentView {
     owner_id: null,
     can_write: true,
     can_broadcast: true,
+    can_use_approvals: false,
     status: 'active',
     paused_at: null,
     wake: { type: 'poll', url: null, has_secret: false, secret_ref: null, debounce_s: 0, daily_cap: null, skip_intents: [] },

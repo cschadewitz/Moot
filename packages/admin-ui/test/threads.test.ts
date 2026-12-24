@@ -15,6 +15,7 @@ function agent(id: string, over: Partial<AdminAgentView> = {}): AdminAgentView {
     description: null,
     can_write: true,
     can_broadcast: true,
+    can_use_approvals: false,
     status: 'active',
     paused_at: null,
     wake: { type: 'poll', url: null, has_secret: false, secret_ref: null, debounce_s: 0, daily_cap: null, skip_intents: [] },

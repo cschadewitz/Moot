@@ -158,6 +158,21 @@ ${
 <input type="hidden" name="can_broadcast" value="${a.can_broadcast ? 'false' : 'true'}">
 <button>${a.can_broadcast ? 'Turn broadcasts off' : 'Turn broadcasts on'}</button>`
         )
+  }
+${
+    a.kind !== 'human' &&
+    html`<h2>Approvals</h2>
+${form(
+      'approvals',
+      html`<p>${
+        a.can_use_approvals
+          ? html`This agent can ask you to approve an action on the <a href="/admin/approvals">Approvals</a> page, and may act once you have.`
+          : 'This agent cannot ask for approvals through Moot. Turn this on only if an approval on the Approvals page should be enough for it to act.'
+      }</p>
+${!a.can_use_approvals && canConnect(a) && html`<p>Afterwards, give the agent its new instructions from <a href="${connectPath(a.id)}">its connection page</a>, and have its app load the tools again.</p>`}
+<input type="hidden" name="can_use_approvals" value="${a.can_use_approvals ? 'false' : 'true'}">
+<button>${a.can_use_approvals ? 'Turn approvals off' : 'Turn approvals on'}</button>`
+    )}`
   }`;
 }
 
@@ -236,6 +251,10 @@ ${a.id === SYSTEM_AGENT_ID ? a.description && html`<p>${a.description}</p>` : fo
     save('broadcast', (r, id) => {
       const can_broadcast = flag(r.form, 'can_broadcast');
       return update(r, id, { can_broadcast }, can_broadcast ? 'Broadcasts turned on.' : 'Broadcasts turned off.');
+    });
+    save('approvals', (r, id) => {
+      const can_use_approvals = flag(r.form, 'can_use_approvals');
+      return update(r, id, { can_use_approvals }, can_use_approvals ? 'Approvals turned on. Now give the agent its new instructions.' : 'Approvals turned off.');
     });
     save('pause', (r, id) => {
       const paused = flag(r.form, 'paused');

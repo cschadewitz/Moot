@@ -11,6 +11,7 @@ const STATUS: Record<ApprovalStatus, { word: string; css: string }> = {
   denied: { word: 'Denied', css: 'bad' },
   withdrawn: { word: 'Withdrawn', css: 'muted' },
   used: { word: 'Approved and used', css: 'good' },
+  void: { word: 'Void: the owner was changed', css: 'muted' },
   expired: { word: 'Lapsed', css: 'muted' }
 };
 
@@ -49,7 +50,7 @@ ${(a.status === 'pending' || a.status === 'approved') && html`<div><dt>Lapses</d
 </dl>
 ${
   a.status === 'pending' &&
-  html`<p>Approving lets ${a.agent.name} do this once, within 24 hours.</p>
+  html`<p>Approving lets ${a.agent.name} do this once, within 24 hours. It shows that someone approved from your signed-in session, not that you were there in person, and it does not replace a confirmation that ${a.agent.name}'s own app asks for.</p>
 <p class="row">${button('approve', 'Approve once', 'primary')} ${button('deny', 'Deny', 'danger')}</p>`
 }
 ${

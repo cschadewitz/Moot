@@ -25,6 +25,9 @@ must never be deleted or given credentials by default.
 before it keeps working while the new one rolls out. That server does not know `messages.body_bytes` and
 `deliveries.expects_reply`: triggers fill them in when an insert leaves them out.
 
+`0010_agent_approvals.sql` is lead-owned: `agents.can_use_approvals`, and `agents.owner_version`, which a trigger counts up
+whenever `owner_id` changes, whichever server writes it. It only adds to `agents`.
+
 `0007_mention_names.sql` is lead-owned: `messages.mention_names`, written by core with `mentions`. It only adds a column
 with a default, so a server built before it keeps working.
 

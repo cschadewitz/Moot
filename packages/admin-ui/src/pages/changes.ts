@@ -14,6 +14,7 @@ const AGENT_FIELDS: Record<string, string> = {
   owner_id: 'Owner',
   can_write: 'Can post',
   can_broadcast: 'Can start broadcasts',
+  can_use_approvals: 'Can use approvals',
   status: 'Status',
   paused: 'Paused',
   'limits.posts_per_hour': 'Posts per hour',

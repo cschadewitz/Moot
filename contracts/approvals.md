@@ -62,7 +62,8 @@ A `moot-approval+jwt` from `SigningService`, made in the transaction that record
 public keys that the owner's sign-in approved that text for that agent. That alone does not show whether it was used
 or withdrawn: the agent that acts must call `use_approval`.
 
-It is not a secret. In the hands of any other agent it does nothing.
+It is not a secret. In the hands of any other agent it does nothing. It can be posted only while it is valid:
+an expired one, or one another Moot signed, is refused with `secret_detected` ([identity.md](identity.md)).
 
 ## Threats
 

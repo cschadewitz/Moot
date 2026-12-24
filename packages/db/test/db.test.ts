@@ -36,11 +36,11 @@ describe('migrations', () => {
 });
 
 describe('0008_agent_owner', () => {
-  const upgraded = async (humans: string[]): Promise<Record<string, string | null>> => {
+  const upgraded = async (humans: string[], status = 'active'): Promise<Record<string, string | null>> => {
     const old = await createTestDb('moot_dbpkg_0008', { until: '0008_agent_owner.sql' });
     try {
       await old.db.query(`INSERT INTO agents (id, display_name, provider, kind) VALUES ('ann', 'A', 'x', 'agent'), ('mail', 'M', 'x', 'service')`);
-      for (const id of humans) await old.db.query(`INSERT INTO agents (id, display_name, provider, kind) VALUES ($1, $1, 'human', 'human')`, [id]);
+      for (const id of humans) await old.db.query(`INSERT INTO agents (id, display_name, provider, kind, status) VALUES ($1, $1, 'human', 'human', $2)`, [id, status]);
       expect(await migrate(old.db)).toContain('0008_agent_owner.sql');
       // A server built before it does not name the column.
       await old.db.query(`INSERT INTO agents (id, display_name, provider, kind) VALUES ('new', 'N', 'x', 'agent')`);
@@ -52,9 +52,10 @@ describe('0008_agent_owner', () => {
     }
   };
 
-  it('gives existing agents to the only human, and to nobody when there are several', async () => {
+  it('gives existing agents to the only human, and to nobody when there are several or that one is disabled', async () => {
     expect(await upgraded(['pat'])).toEqual({ moot: null, pat: null, ann: 'pat', mail: 'pat', new: null });
     expect(await upgraded(['pat', 'sam'])).toEqual({ moot: null, pat: null, sam: null, ann: null, mail: null, new: null });
+    expect(await upgraded(['pat'], 'disabled')).toEqual({ moot: null, pat: null, ann: null, mail: null, new: null });
   });
 });
 

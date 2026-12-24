@@ -46,7 +46,7 @@ import { recordChanges, type FieldChange } from './changes.js';
 import { changeMembers, parseMemberChange } from './groups.js';
 import type { MaintenanceModule } from './maintenance.js';
 import type { CoreMessages } from './messages.js';
-import { defaultOwnerId, listAllThreads, postAsOwner } from './owner.js';
+import { defaultOwnerId, lockActiveHuman, listAllThreads, postAsOwner } from './owner.js';
 import { loadThreadView } from './threads.js';
 import { asInput, invalid, iso, isoReq, isPlainObject, lockAgentNames, optBool, optClampedInt, optInt, optString } from './util.js';
 
@@ -220,9 +220,9 @@ export function createCoreAdmin(
     if (raw === null) return null;
     if (typeof raw !== 'string') throw invalid('owner_id must be the id of a human, or null');
     if (kind === 'human') throw invalid('A human has no owner');
-    const owner = raw.length <= 64 ? await loadAgentRow(tx, raw) : null;
-    if (!owner || owner.kind !== 'human' || owner.status !== 'active') throw invalid('owner_id must name an active human agent');
-    return owner.id;
+    const owner = raw.length <= 64 ? await lockActiveHuman(tx, raw) : null;
+    if (owner === null) throw invalid('owner_id must name an active human agent');
+    return owner;
   }
 
   function protectSystem(id: string): void {

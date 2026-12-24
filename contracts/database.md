@@ -29,7 +29,7 @@ before it keeps working while the new one rolls out. That server does not know `
 with a default, so a server built before it keeps working.
 
 `0008_agent_owner.sql` is lead-owned: `agents.owner_id`, the human who answers for an agent ([auth.md](auth.md), "Owners").
-It gives existing agents to the only human, and to nobody when there are several. A server built before it leaves the column
+It gives existing agents to the only human, and to nobody when there are several or that human is disabled. A server built before it leaves the column
 NULL on agents it creates.
 
 `0005_shared_indexes.sql` is lead-owned like `0001`: shared indexes on shared tables (today

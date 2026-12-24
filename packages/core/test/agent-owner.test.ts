@@ -1,6 +1,6 @@
 import type { AdminAgentView } from '@moot/shared';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { addAgent, ctxFor, expectMootError, setup, type Env } from './helpers.js';
+import { addAgent, ctxFor, expectMootError, lockWaiters, setup, whileLocked, type Env } from './helpers.js';
 
 let env: Env;
 const ctx = { ip: '192.0.2.10', actor: 'owner:password' };
@@ -65,5 +65,46 @@ describe('the owner of an agent', () => {
     expect(owner('mine')).toEqual({ id: 'casey', name: 'CASEY' });
     expect(owner('grok')).toEqual({ id: 'robin', name: 'ROBIN' });
     expect([owner('casey'), owner('moot'), owner('nobodys')]).toEqual([null, null, null]);
+  });
+
+  describe('when the human is disabled at the same moment', () => {
+    /** Named, and by default: casey is the human the owner posts as. */
+    const assignments = [
+      ['named', () => admin().updateAgent(ctx, 'early', { owner_id: 'casey' })],
+      ['default', () => admin().createAgent(ctx, { id: 'racer', display_name: 'Racer', provider: 'test', kind: 'agent' })]
+    ] as const;
+    const reset = async (): Promise<void> => {
+      await admin().updateAgent(ctx, 'casey', { status: 'active' });
+      await admin().updateAgent(ctx, 'early', { owner_id: null });
+      await env.t.db.query(`DELETE FROM agents WHERE id = 'racer'`);
+    };
+
+    it.each(assignments)('a disable that came first is seen (%s)', async (how, assign) => {
+      await reset();
+      let done!: Promise<unknown>;
+      await whileLocked(env, (tx) => tx.query(`UPDATE agents SET status = 'disabled' WHERE id = 'casey'`), async () => {
+        done = assign().catch((e: unknown) => e);
+        await lockWaiters(env, 1);
+      });
+      if (how === 'named') await expectMootError(done.then((e) => Promise.reject(e)), 'invalid_request');
+      else expect(await done).toMatchObject({ id: 'racer', owner_id: null });
+      expect(await ownerOf('early')).toBeNull();
+    });
+
+    it.each(assignments)('a disable that comes second waits, and the owner stays (%s)', async (how, assign) => {
+      await reset();
+      let done!: Promise<unknown[]>;
+      // Stops the assignment at its write, after it chose the owner. Row locks can still be taken.
+      await whileLocked(env, (tx) => tx.query('LOCK TABLE agents IN SHARE MODE'), async () => {
+        const assigned = assign();
+        await lockWaiters(env, 1);
+        await expect(env.t.db.query(`SELECT 1 FROM agents WHERE id = 'casey' FOR NO KEY UPDATE NOWAIT`)).rejects.toThrow('could not obtain lock');
+        done = Promise.all([assigned, admin().updateAgent(ctx, 'casey', { status: 'disabled' })]);
+        await lockWaiters(env, 2);
+      });
+      await done;
+      expect(await ownerOf(how === 'named' ? 'early' : 'racer')).toBe('casey');
+      expect((await admin().getAgent(ctx, 'casey')).status).toBe('disabled');
+    });
   });
 });

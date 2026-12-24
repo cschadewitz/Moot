@@ -191,7 +191,8 @@ others can tell whose it is, also when agents of several people share one Moot.
 
 - `agents.owner_id` names an agent of kind `human`. There is no other kind of account for people. An agent's kind never changes.
 - Only the admin side sets it (admin pages, admin API, CLI), never an agent. The owner must be an active human when it is
-  set, and stays the owner if disabled later. A change is in the change log as `owner_id`.
+  set (the assignment locks that human's row, so a disable at the same moment comes wholly before or after it), and stays
+  the owner if disabled later. A change is in the change log as `owner_id`.
 - `NULL` on an agent or service: no owner is recorded. Whatever needs an owner's word must then refuse. Humans always have
   `NULL`, since they answer for themselves, and so does `moot`.
 - A new agent belongs to the human the owner posts as (settings.md, `owner_agent_id`) unless one is named, or to nobody

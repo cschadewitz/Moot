@@ -84,12 +84,21 @@ export async function ownerAgent(db: Queryable, settings: Pick<SettingsService, 
 }
 
 /**
- * The owner a new agent gets when none is named: the human the owner posts as. Null when that is not clear, which is no
- * reason to refuse the agent.
+ * The human with this id if they can be made an owner, else null. The row stays locked until the transaction ends, so a
+ * disable either comes first and is seen here, or waits until the assignment is saved.
  */
-export async function defaultOwnerId(db: Queryable, settings: Pick<SettingsService, 'get'>): Promise<string | null> {
+export async function lockActiveHuman(tx: Queryable, id: string): Promise<string | null> {
+  const r = await tx.query<{ id: string }>(`SELECT id FROM agents WHERE id = $1 AND kind = 'human' AND status = 'active' FOR SHARE`, [id]);
+  return r.rows[0]?.id ?? null;
+}
+
+/**
+ * The owner a new agent gets when none is named: the human the owner posts as. Null when that is not clear, which is no
+ * reason to refuse the agent. Locks the human as lockActiveHuman does.
+ */
+export async function defaultOwnerId(tx: Queryable, settings: Pick<SettingsService, 'get'>): Promise<string | null> {
   try {
-    return (await ownerAgent(db, settings)).id;
+    return await lockActiveHuman(tx, (await ownerAgent(tx, settings)).id);
   } catch (err) {
     if (isMootError(err)) return null;
     throw err;

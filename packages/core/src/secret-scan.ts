@@ -5,6 +5,8 @@
  * Patterns are anchored on distinctive prefixes and simple character classes (no nested ambiguous
  * quantifiers), so scanning is linear in the input length.
  */
+import { decodeJws, PROOF_TYPES } from '@moot/shared';
+
 export interface SecretPattern {
   name: string;
   re: RegExp;
@@ -28,10 +30,22 @@ export const SECRET_PATTERNS: readonly SecretPattern[] = [
   { name: 'stripe_secret_key', re: /\b(?:sk|rk)_live_[A-Za-z0-9]{16,}/ }
 ];
 
+/**
+ * Moot's signed statements look like JWTs but open nothing: they are made to be passed on. Only the signature types
+ * Moot itself makes are let through. Their claims are readable, so they are scanned like the rest of the text.
+ */
+function withoutProofs(text: string): string {
+  return text.replace(/\beyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, (token) => {
+    const d = decodeJws(token);
+    return d && (PROOF_TYPES as readonly string[]).includes(d.header.typ) ? ` ${JSON.stringify([d.header, d.claims])} ` : token;
+  });
+}
+
 /** Name of the first matching pattern, or null when the text looks clean. */
 export function scanForSecrets(text: string): string | null {
+  const rest = withoutProofs(text);
   for (const p of SECRET_PATTERNS) {
-    if (p.re.test(text)) return p.name;
+    if (p.re.test(rest)) return p.name;
   }
   return null;
 }

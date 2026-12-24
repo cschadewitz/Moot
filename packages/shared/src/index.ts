@@ -3,6 +3,7 @@ export * from './errors.js';
 export * from './limits.js';
 export * from './ids.js';
 export * from './crypto.js';
+export * from './proofs.js';
 export * from './webhooks.js';
 export * from './canonical-json.js';
 export * from './logger.js';

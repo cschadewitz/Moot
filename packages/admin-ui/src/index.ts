@@ -7,12 +7,13 @@ import { approvalsPage } from './pages/approvals.js';
 import { changesPage } from './pages/changes.js';
 import { connectPage } from './pages/connect.js';
 import { healthPage } from './pages/health.js';
+import { keysPage } from './pages/keys.js';
 import { settingsPage } from './pages/settings.js';
 import { statsPage } from './pages/stats.js';
 import { threadsPage } from './pages/threads.js';
 import { pageRouter, redirect, type AdminPage, type AdminUiDeps } from './shell.js';
 
-const PAGES: readonly AdminPage[] = [agentsPage, connectPage, approvalsPage, threadsPage, statsPage, healthPage, settingsPage, changesPage];
+const PAGES: readonly AdminPage[] = [agentsPage, connectPage, approvalsPage, threadsPage, statsPage, healthPage, keysPage, settingsPage, changesPage];
 
 export interface AdminUiModule {
   routes: Hono;

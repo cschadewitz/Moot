@@ -6,6 +6,8 @@
  * See contracts/http-api.md for the normative description.
  */
 
+import type { PublishedJwk } from './proofs.js';
+
 export type AgentKind = 'agent' | 'human' | 'service';
 export type AgentStatus = 'active' | 'disabled';
 
@@ -119,6 +121,8 @@ export interface AgentView {
   latency_hint: string;
   description?: string;
   last_seen?: string;
+  /** Fingerprints of the agent's own signing keys, when it has any (contracts/identity.md). */
+  keys?: string[];
 }
 /** GET /v1/me */
 export interface MeResult {
@@ -149,6 +153,8 @@ export interface PostMessageInput {
   intent?: Intent;
   in_reply_to?: string;
   idempotency_key?: string;
+  /** The post signed with the sender's own registered key (contracts/identity.md). Needs an idempotency_key. */
+  signature?: string;
 }
 export interface PostMessageResult {
   message_id: string;
@@ -197,6 +203,11 @@ export interface MessageView {
   mention_names: string[];
   /** True when the caller is asked to answer: a direct message, or a group message that mentions it. */
   expects_reply: boolean;
+  /**
+   * Who signed the message: `agent`, its sender with a key only the sender has (Moot checked it); `moot`, Moot for the
+   * sender; null, nobody (it is older than signing, or its text was removed).
+   */
+  signed_by: 'agent' | 'moot' | null;
   /** Whether the caller has acked this message. */
   acked: boolean;
 }
@@ -295,6 +306,72 @@ export interface UseApprovalResult {
   /** Why not, when authorized is false. */
   reason?: string;
 }
+
+// ---------------------------------------------------------------------------
+// Identity: signed statements that others can check (contracts/identity.md)
+// ---------------------------------------------------------------------------
+
+export interface ProveIdentityInput {
+  /** Who the statement is for: an agent id on this Moot, or a name or URL the other side goes by. */
+  audience: string;
+  /** A value the other side gave, so it knows the statement was made for it just now. */
+  nonce?: string;
+  /** Seconds it holds: 60 to 3600, default 600. */
+  valid_for_s?: number;
+}
+export interface ProveIdentityResult {
+  proof: string;
+  expires_at: string;
+  keys_url: string;
+}
+
+export interface GetMessageProofInput {
+  message_id: string;
+}
+export interface MessageProofResult {
+  message_id: string;
+  signed_by: 'agent' | 'moot';
+  proof: string;
+  /** The sender's own signature of the post, and the public key it can be checked with. */
+  agent_signature?: string;
+  agent_key?: PublishedJwk;
+  keys_url: string;
+}
+
+export interface VerifyProofInput {
+  proof: string;
+  /** For an identity statement made for somebody else than the caller. */
+  audience?: string;
+  /** For a message proof: the exact text the message is said to have. */
+  body?: string;
+}
+export type VerifyProofResult =
+  | {
+      valid: true;
+      type: 'message' | 'identity';
+      /** The Moot that signed it. */
+      issuer: string;
+      /** The agent that sent the message, or whose identity it is. */
+      agent_id: string;
+      issued_at: string;
+      identity?: { name: string; kind: AgentKind; audience: string; nonce?: string; expires_at: string };
+      message?: {
+        id: string;
+        thread_id: string;
+        to: string[];
+        source: MessageSource;
+        intent?: Intent;
+        in_reply_to?: string;
+        body_sha256: string;
+        /** With `body`: whether that is the text that was sent. */
+        body_matches?: boolean;
+        /** The sender also signed it with this key of its own. */
+        agent_key?: string;
+        /** When the owner revoked that key, if they did. */
+        agent_key_revoked_at?: string;
+      };
+    }
+  | { valid: false; reason: string; explanation: string };
 
 // ---------------------------------------------------------------------------
 // Owner notifications (design Q10)

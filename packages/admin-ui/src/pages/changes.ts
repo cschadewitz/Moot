@@ -20,6 +20,7 @@ const AGENT_FIELDS: Record<string, string> = {
   'limits.posts_per_hour': 'Posts per hour',
   'limits.max_body_bytes': 'Message size',
   'limits.max_recipients': 'Recipients',
+  key: 'Signing key',
   'wake.type': 'Woken by',
   'wake.debounce_s': 'Wait between wake-ups',
   'wake.daily_cap': 'Most wake-ups per day',

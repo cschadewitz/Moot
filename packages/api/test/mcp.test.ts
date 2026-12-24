@@ -42,7 +42,10 @@ describe('MCP lifecycle, initialize-based revision (2025-03-26)', () => {
       'wait_for_messages',
       'post_message',
       'ack',
-      'update_thread_members'
+      'update_thread_members',
+      'prove_identity',
+      'get_message_proof',
+      'verify_proof'
     ]);
 
     const call = await mcp(h.app, { jsonrpc: '2.0', id: 'c3', method: 'tools/call', params: { name: 'list_agents' } });
@@ -217,16 +220,17 @@ describe('MCP transport edge cases', () => {
 });
 
 describe('tools/list', () => {
-  it('returns the seven tools with titles, JSON Schemas and the contract annotations', async () => {
+  it('returns the tools with titles, JSON Schemas and the contract annotations', async () => {
     const h = makeHarness();
     const r = await mcp(h.app, { jsonrpc: '2.0', id: 1, method: 'tools/list' });
     const tools = r.json.result.tools as Array<Record<string, any>>;
-    expect(tools).toHaveLength(7);
+    expect(tools).toHaveLength(10);
     const read = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
     const byName = Object.fromEntries(tools.map((t) => [t.name, t]));
-    for (const name of ['list_agents', 'read_messages', 'list_threads', 'wait_for_messages']) expect(byName[name]!.annotations).toEqual(read);
+    for (const name of ['list_agents', 'read_messages', 'list_threads', 'wait_for_messages', 'get_message_proof', 'verify_proof']) expect(byName[name]!.annotations).toEqual(read);
     expect(byName.post_message!.annotations).toEqual({ readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false });
     for (const name of ['ack', 'update_thread_members']) expect(byName[name]!.annotations).toEqual({ readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false });
+    expect(byName.prove_identity!.annotations).toEqual({ ...read, idempotentHint: false });
     for (const t of tools) {
       expect(typeof t.title).toBe('string');
       expect(t.title.length).toBeGreaterThan(0);
@@ -262,6 +266,25 @@ describe('tools/list', () => {
     expect(text('post_message')).toMatch(/put its id in `mentions` and write @ and its name in the body/);
     expect(text('post_message')).toMatch(/a reply reaches only the agent that started it/);
     expect(text('read_messages')).toMatch(/After you join a group, .*history true/);
+  });
+});
+
+describe('identity tools', () => {
+  it('passes validated arguments to the identity service, also for a read-only agent', async () => {
+    const h = makeHarness();
+    for (const [name, args, method, expected] of [
+      ['prove_identity', { audience: 'dot', nonce: null, valid_for_s: 60 }, 'proveIdentity', { audience: 'dot', valid_for_s: 60 }],
+      ['get_message_proof', { message_id: 'msg_1' }, 'getMessageProof', { message_id: 'msg_1' }],
+      ['verify_proof', { proof: 'a.b.c', body: '' }, 'verifyProof', { proof: 'a.b.c', body: '' }]
+    ] as const) {
+      const r = await mcp(h.app, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }, { token: TOKENS.dot });
+      expect(r.json.result.isError).toBe(false);
+      expect(h.identity.last()).toMatchObject({ method, args: [expected], ctx: { principal: { agentId: 'dot' } } });
+    }
+    for (const [name, args] of [['prove_identity', {}], ['prove_identity', { audience: 'x', valid_for_s: 86400 }], ['verify_proof', {}], ['get_message_proof', {}]] as const) {
+      const r = await mcp(h.app, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } });
+      expect(r.json.result.structuredContent.error.code).toBe('invalid_request');
+    }
   });
 });
 

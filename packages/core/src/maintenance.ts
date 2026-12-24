@@ -32,8 +32,9 @@ export function createMaintenance(db: Db, settings: SettingsService, logger: Log
         audit_retention_days
       ]);
       await tx.query(`DELETE FROM approvals WHERE created_at < $1::timestamptz - make_interval(days => $2::int)`, [now, audit_retention_days]);
+      // The proofs hold a hash of the body, and a short text can be guessed from its hash.
       const bodies = await tx.query(
-        `UPDATE messages SET body = NULL, body_purged_at = $1::timestamptz
+        `UPDATE messages SET body = NULL, proof = NULL, agent_signature = NULL, body_purged_at = $1::timestamptz
           WHERE body IS NOT NULL AND created_at < $1::timestamptz - make_interval(days => $2::int)`,
         [now, body_retention_days]
       );

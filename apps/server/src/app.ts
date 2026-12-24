@@ -62,9 +62,11 @@ export function buildApp(deps: { db: Db; config: MootConfig; logger: Logger; fet
     audit: core.audit,
     messages: core.messages,
     approvals: core.approvals,
+    identity: core.identity,
+    signing: core.signing,
     events: delivery.events,
     verifiers: [core.staticTokens, oauth.tokens],
-    admin: { core: core.admin, oauth: oauth.clients, ingest: ingest.sources, settings: core.settings, stats: core.stats, health: core.health }
+    admin: { core: core.admin, oauth: oauth.clients, ingest: ingest.sources, settings: core.settings, stats: core.stats, health: core.health, keys: core.keys }
   });
   const adminUi = createAdminUi({
     config,
@@ -75,7 +77,8 @@ export function buildApp(deps: { db: Db; config: MootConfig; logger: Logger; fet
     settings: core.settings,
     stats: core.stats,
     health: core.health,
-    approvals: core.approvalAdmin
+    approvals: core.approvalAdmin,
+    keys: core.keys
   });
 
   const app = new Hono();

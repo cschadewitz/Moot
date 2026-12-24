@@ -7,6 +7,7 @@ import type {
   AdminAgentView,
   AdminThreadDetail,
   AgentHealth,
+  AgentKeyInfo,
   AuditRow,
   CredentialInfo,
   IngestSourceView,
@@ -22,9 +23,11 @@ import type {
   ResponseStats,
   SettingsChange,
   SettingView,
+  SigningKeyInfo,
   SizeStats,
   ThreadView,
   UpdateThreadMembersResult,
+  VerifyProofResult,
   WakeOutboxRow
 } from '@moot/shared';
 import type { MeResult } from './client.js';
@@ -138,7 +141,7 @@ export function formatMessage(m: Omit<MessageView, 'acked'> & { acked?: boolean 
   if (m.subject) lines.push(`  subject: ${clean(m.subject)}`);
   if (m.in_reply_to) lines.push(`  reply to: ${clean(m.in_reply_to)}`);
   const state = m.acked === undefined ? '' : (m.acked ? ' · acked' : ' · unread') + (m.expects_reply ? ' · reply expected' : '');
-  lines.push(`  hop ${m.hop} · ${clean(m.created_at)} · via ${clean(m.source)}${state}`);
+  lines.push(`  hop ${m.hop} · ${clean(m.created_at)} · via ${clean(m.source)}${m.signed_by === 'agent' ? ' · signed by the agent' : ''}${state}`);
   lines.push(...extra);
   lines.push(`  ${UNTRUSTED_MARKER}`);
   const body = m.body === '' ? ['(body purged or empty)'] : cleanBlock(m.body).split('\n');
@@ -224,6 +227,35 @@ export function formatCredentials(creds: CredentialInfo[]): string {
     ]),
     '(no credentials)'
   );
+}
+
+export function formatAgentKeys(keys: AgentKeyInfo[]): string {
+  return table(['AGENT', 'FINGERPRINT', 'LABEL', 'ADDED', 'REVOKED'], keys.map((k) => [k.agent_id, k.kid, k.label ?? '-', k.created_at, k.revoked_at ?? '-']), '(no agent keys)');
+}
+
+export function formatSigningKeys(keys: SigningKeyInfo[]): string {
+  return table(['FINGERPRINT', 'STATUS', 'MADE', 'RETIRED', 'REVOKED'], keys.map((k) => [k.kid, k.status, k.created_at, k.retired_at ?? '-', k.revoked_at ?? '-']), '(no signing key yet)');
+}
+
+export function formatVerified(r: VerifyProofResult): string {
+  if (!r.valid) return `NOT VALID (${clean(r.reason)}): ${clean(r.explanation)}\n`;
+  const pairs: Array<[string, unknown]> = [
+    ['valid', `yes, signed by ${r.issuer}`],
+    [r.message ? 'sent by' : 'agent', r.agent_id]
+  ];
+  if (r.identity) pairs.push(['name', r.identity.name], ['kind', r.identity.kind], ['made for', r.identity.audience], ['nonce', r.identity.nonce], ['valid until', r.identity.expires_at]);
+  if (r.message) {
+    const { body_matches: same, agent_key: key, agent_key_revoked_at: revoked } = r.message;
+    pairs.push(
+      ['to', r.message.to.join(', ')],
+      ['message', r.message.id],
+      ['thread', r.message.thread_id],
+      ['sent', r.issued_at],
+      ['text', same === undefined ? `not checked (SHA-256 ${r.message.body_sha256})` : same ? 'exactly as sent' : 'NOT the text that was sent'],
+      ['own key', key === undefined ? 'no, signed by Moot for the agent' : `${key}${revoked === undefined ? '' : ` (revoked ${revoked})`}`]
+    );
+  }
+  return keyValues(pairs);
 }
 
 export function formatCredential(c: CredentialInfo): string {

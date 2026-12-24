@@ -3,6 +3,7 @@ import type {
   AdminListThreadsQuery,
   AdminThreadDetail,
   AgentHealth,
+  AgentKeyInfo,
   AuditRow,
   CreateAgentInput,
   CreateIngestSourceInput,
@@ -16,6 +17,7 @@ import type {
   Scope,
   SettingsChange,
   SettingView,
+  SigningKeyInfo,
   ThreadView,
   UpdateAgentInput,
   WakeConfigInput,
@@ -109,6 +111,32 @@ export class MootAdminClient {
 
   revokeCredential(credentialId: string): Promise<CredentialInfo> {
     return this.#http.request('DELETE', `/admin/v1/credentials/${seg(credentialId)}`);
+  }
+
+  // Signing keys -------------------------------------------------------------
+
+  listSigningKeys(): Promise<{ keys: SigningKeyInfo[] }> {
+    return this.#http.request('GET', '/admin/v1/signing-keys');
+  }
+
+  rotateSigningKey(): Promise<SigningKeyInfo> {
+    return this.#http.request('POST', '/admin/v1/signing-keys/rotate', { body: {} });
+  }
+
+  revokeSigningKey(kid: string): Promise<SigningKeyInfo> {
+    return this.#http.request('DELETE', `/admin/v1/signing-keys/${seg(kid)}`);
+  }
+
+  listAgentKeys(agentId?: string): Promise<{ keys: AgentKeyInfo[] }> {
+    return this.#http.request('GET', '/admin/v1/agent-keys', { query: { agent_id: agentId } });
+  }
+
+  addAgentKey(agentId: string, input: { registration: string; label?: string | null }): Promise<AgentKeyInfo> {
+    return this.#http.request('POST', `/admin/v1/agents/${seg(agentId)}/keys`, { body: input });
+  }
+
+  revokeAgentKey(kid: string): Promise<AgentKeyInfo> {
+    return this.#http.request('DELETE', `/admin/v1/agent-keys/${seg(kid)}`);
   }
 
   // Settings, statistics, health --------------------------------------------

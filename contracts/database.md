@@ -35,6 +35,10 @@ with a default, so a server built before it keeps working.
 It gives existing agents to the only human, and to nobody when there are several or that human is disabled. A server built before it leaves the column
 NULL on agents it creates.
 
+`0009_identity.sql` is lead-owned: `signing_keys` (Moot's own, private half sealed) and `agent_keys` (public keys only), both used by core only,
+and `messages.proof` and `messages.agent_signature` ([identity.md](identity.md)). It only adds, so a server built before it keeps
+working; the messages it stores have no proof.
+
 `0005_shared_indexes.sql` is lead-owned like `0001`: shared indexes on shared tables (today
 `deliveries_woken_unread_idx` for delivery's wake-no-read monitor).
 

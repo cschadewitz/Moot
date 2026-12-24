@@ -143,6 +143,11 @@ export function registerRest(routes: Hono, rt: ApiRuntime): void {
     handle(run(op(OPERATIONS.update_thread_members), async (c) => ({ ...(await body(c)), thread_id: c.req.param('id') })))
   );
 
+  // POST, because a proof can be longer than a URL may be, and proofs do not belong in access logs.
+  routes.post('/v1/identity/prove', handle(run(op(OPERATIONS.prove_identity), body)));
+  routes.post('/v1/proofs/verify', handle(run(op(OPERATIONS.verify_proof), body)));
+  routes.get('/v1/messages/:id/proof', handle(run(op(OPERATIONS.get_message_proof), (c) => ({ message_id: c.req.param('id') }))));
+
   routes.post('/v1/approvals', handle(run(op(OPERATIONS.request_approval), body, 201)));
 
   routes.post('/v1/approvals/use', handle(run(op(OPERATIONS.use_approval), body)));

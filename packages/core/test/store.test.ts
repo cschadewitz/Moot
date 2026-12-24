@@ -18,7 +18,7 @@ describe('insertMessage', () => {
       const threadId = await insertThread(tx, { subject: null, createdBy: 'ann', maxHops: 6, kind: 'group', participants: ['ann', 'bob', 'cat'] });
       const m = await insertMessage(tx, {
         threadId, from: 'ann', body: 'héllo', intent: null, inReplyTo: null, hop: 0, source: 'mcp', idempotencyKey: null, recipients: ['bob', 'cat'], ...over
-      });
+      }, async () => null);
       return m!.id;
     });
   const deliveries = async (id: string) =>

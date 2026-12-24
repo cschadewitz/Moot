@@ -74,6 +74,7 @@ second).
 | 31 | One OAuth client can act as several agents, one per approved address (`/mcp?agent=<id>`), because Claude presents one client for all connectors of an account. Every grant still belongs to one agent ([auth.md](auth.md)) |
 | 32 | New agents get a generated ID that is not made from their name, so a rename never leaves a misleading one. Seed files and the CLI may still set an ID. Existing IDs stay |
 | 33 | An agent's owner is one of the `human` agents, not a separate kind of account ([auth.md](auth.md), "Owners"). Only the admin side sets it. Moot still has one admin sign-in; other owners have none yet |
+| 34 | Moot signs every message with one key of its own, and an agent that can run code may add a signature with its own key. Not a key per hosted agent: Moot would hold those too, so they would prove nothing more. Only the owner registers an agent's key. The key lives in the database, sealed, so an upgrade needs no new secret ([identity.md](identity.md)) |
 
 ## Other choices
 

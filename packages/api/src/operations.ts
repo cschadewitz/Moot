@@ -3,16 +3,19 @@
  * same scope, write and validation rules before calling MessageService.
  */
 import type { z } from 'zod';
-import type { ApprovalService, MessageService, RequestContext, Scope } from '@moot/shared';
+import type { ApprovalService, IdentityService, MessageService, RequestContext, Scope } from '@moot/shared';
 import {
   AckSchema,
+  GetMessageProofSchema,
   ListAgentsSchema,
   ListThreadsSchema,
   PostMessageSchema,
+  ProveIdentitySchema,
   ReadMessagesSchema,
   RequestApprovalSchema,
   UpdateThreadMembersSchema,
   UseApprovalSchema,
+  VerifyProofSchema,
   WaitForMessagesSchema
 } from './validation.js';
 
@@ -24,12 +27,16 @@ export type ToolName =
   | 'post_message'
   | 'ack'
   | 'update_thread_members'
+  | 'prove_identity'
+  | 'get_message_proof'
+  | 'verify_proof'
   | 'request_approval'
   | 'use_approval';
 
-/** What the operations call. */
+/** The services the operations call. ApiRuntime has them all. */
 export interface OperationServices {
   messages: MessageService;
+  identity: IdentityService;
   approvals: ApprovalService;
 }
 
@@ -96,6 +103,28 @@ export const OPERATIONS = {
     write: true,
     schema: UpdateThreadMembersSchema,
     run: ({ messages }, ctx, input) => messages.updateThreadMembers(ctx, input)
+  }),
+  // These store nothing but an audit row, so a read-only agent has an identity too.
+  prove_identity: op({
+    name: 'prove_identity',
+    scope: 'moot:read',
+    write: false,
+    schema: ProveIdentitySchema,
+    run: ({ identity }, ctx, input) => identity.proveIdentity(ctx, input)
+  }),
+  get_message_proof: op({
+    name: 'get_message_proof',
+    scope: 'moot:read',
+    write: false,
+    schema: GetMessageProofSchema,
+    run: ({ identity }, ctx, input) => identity.getMessageProof(ctx, input)
+  }),
+  verify_proof: op({
+    name: 'verify_proof',
+    scope: 'moot:read',
+    write: false,
+    schema: VerifyProofSchema,
+    run: ({ identity }, ctx, input) => identity.verifyProof(ctx, input)
   }),
   request_approval: op({
     name: 'request_approval',

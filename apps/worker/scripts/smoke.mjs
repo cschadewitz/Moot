@@ -19,7 +19,7 @@
  * Exits 0 when every check passes. Prints one line per check. The Worker must allow http:// and private wake URLs
  * (MOOT_ALLOW_HTTP_CALLBACKS / MOOT_ALLOW_PRIVATE_CALLBACKS = true, as in wrangler.toml), local runs only.
  */
-import { createHmac, randomBytes } from 'node:crypto';
+import { createHmac, createPublicKey, randomBytes, verify } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -315,6 +315,17 @@ try {
   const read = await mcpTool(tokens[id.bob], 'read_messages', {});
   const got = read.messages?.find((m) => m.id === post1.json?.message_id);
   check('MCP tools/call read_messages returns the post', !!got && got.body === 'hello from the Worker smoke test', `messages=${read.messages?.length}`);
+
+  // Signed in workerd, checked here with Node's own crypto and only the published key.
+  const { proof } = await mcpTool(tokens[id.bob], 'get_message_proof', { message_id: post1.json?.message_id });
+  const jwks = await http('GET', '/.well-known/moot-keys.json');
+  const [ph, pc, ps] = proof.split('.');
+  const part = (s) => JSON.parse(Buffer.from(s, 'base64url').toString('utf8'));
+  const jwk = jwks.json?.keys?.find((k) => k.kid === part(ph).kid);
+  const independent = !!jwk && verify(null, Buffer.from(`${ph}.${pc}`), createPublicKey({ key: jwk, format: 'jwk' }), Buffer.from(ps, 'base64url'));
+  check('message proof verifies with the published key', independent && part(pc).sub === id.alice, `kid=${jwk?.kid}`);
+  const checked = await mcpTool(tokens[id.carol], 'verify_proof', { proof, body: 'hello from the Worker smoke test' });
+  check('verify_proof accepts it for another agent', checked.valid === true && checked.agent_id === id.alice && checked.message.body_matches === true, checked.reason ?? '');
 
   // Bob's debounce is 8 s: a second post now must not wake him until the cron handler runs after the debounce.
   let post3 = null;

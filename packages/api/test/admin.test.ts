@@ -226,6 +226,24 @@ describe('admin routes', () => {
     expect(h.stats.calls).toHaveLength(3);
   });
 
+  it('signing keys and agent keys', async () => {
+    const h = makeHarness();
+    for (const [method, path, body, status, called, args] of [
+      ['GET', '/admin/v1/signing-keys', undefined, 200, 'listSigningKeys', []],
+      ['POST', '/admin/v1/signing-keys/rotate', {}, 201, 'rotateSigningKey', []],
+      ['DELETE', '/admin/v1/signing-keys/kid-1', undefined, 200, 'revokeSigningKey', ['kid-1']],
+      ['GET', '/admin/v1/agent-keys?agent_id=grok', undefined, 200, 'listAgentKeys', ['grok']],
+      ['POST', '/admin/v1/agents/grok/keys', { registration: 'a.b.c', label: 'laptop' }, 201, 'addAgentKey', ['grok', { registration: 'a.b.c', label: 'laptop' }]],
+      ['DELETE', '/admin/v1/agent-keys/kid-a', undefined, 200, 'revokeAgentKey', ['kid-a']]
+    ] as const) {
+      expect((await admin(h, method, path, body)).status).toBe(status);
+      expect(h.keys.last()).toMatchObject({ method: called, args });
+      expect((await http(h.app, method, path, { body })).status).toBe(401);
+    }
+    expect(h.keys.calls).toHaveLength(6);
+    expect((await admin(h, 'POST', '/admin/v1/agents/grok/keys', {})).status).toBe(400);
+  });
+
   it('health/agents: lists agent health', async () => {
     const h = makeHarness();
     const r = await admin(h, 'GET', '/admin/v1/health/agents');

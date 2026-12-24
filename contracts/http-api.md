@@ -14,6 +14,7 @@ Types referenced here are in `packages/shared/src/types.ts` and `interfaces.ts`.
 | `/admin`, `/admin/*` (not `/admin/v1`) | admin-ui | Owner session cookie (auth.md, "Admin page sign-in") |
 | `/.well-known/oauth-protected-resource`, `/.well-known/oauth-protected-resource/mcp`, `/.well-known/oauth-authorization-server`, `/.well-known/openid-configuration`, `/oauth/*` | oauth | public / OAuth |
 | `/ingest/email/:id`, `/ingest/slack/:id`, `/ingest/github/:id` | ingest | provider signatures |
+| `/.well-known/moot-keys.json` | api | none: public keys ([identity.md](identity.md)) |
 | `/healthz`, `/readyz`, `/` | server | none |
 
 No CORS headers anywhere. TLS is terminated by the platform.
@@ -65,7 +66,7 @@ the same endpoint with four differences: a 401 points to metadata for that addre
 - Capabilities (both `initialize` and `server/discover`):
   `{ tools: { listChanged: false }, events: {}, extensions: { "io.modelcontextprotocol/events": {} } }`.
 - `tools/list`: the tools below in this fixed order: `list_agents`, `read_messages`, `list_threads`,
-  `wait_for_messages`, `post_message`, `ack`, `update_thread_members`. Result also carries `ttlMs: 3600000, cacheScope: "private"`. No pagination.
+  `wait_for_messages`, `post_message`, `ack`, `update_thread_members`, `prove_identity`, `get_message_proof`, `verify_proof`. Result also carries `ttlMs: 3600000, cacheScope: "private"`. No pagination.
 - `tools/call`: `params.name`, `params.arguments` (default `{}`). Unknown tool → JSON-RPC `-32602`.
   Result: `{ content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result, isError: false }`.
   A `MootError` becomes `{ content: [{type:"text", text: JSON.stringify(err.toBody())}], structuredContent: err.toBody(), isError: true }`.
@@ -100,6 +101,7 @@ that return bodies.
 | `post_message` | `PostMessageInput` | `PostMessageResult` | |
 | `ack` | `AckInput` | `AckResult` | |
 | `update_thread_members` | `UpdateThreadMembersInput` | `UpdateThreadMembersResult` | Groups only (groups.md). Annotations as `ack` |
+| `prove_identity`, `get_message_proof`, `verify_proof` | see [identity.md](identity.md) | | `prove_identity` has `idempotentHint: false`: each call signs a new statement |
 
 ## Mailbox semantics (implemented by core)
 
@@ -125,7 +127,9 @@ not guaranteed (push)", claude_fire "a minute or more (push, rate-limited)", pol
    `ghr_`, `github_pat_`), OpenAI keys (`sk-` + 20+), Anthropic keys (`sk-ant-`), Slack tokens (`xox[abprs]-`), Slack
    webhook URLs, Moot tokens (`moot_sk_`, `moot_at_`, `moot_rt_`, `moot_ac_`, `moot_cs_`), `whsec_` secrets, Google API
    keys (`AIza` + 35), JWTs (`eyJ...\.eyJ...\.`), Azure storage connection strings (`AccountKey=`).
+   A Moot statement ([identity.md](identity.md)) is no secret and passes the JWT pattern; its claims are scanned.
 5. Idempotency: if `(from, idempotency_key)` exists, return the original `PostMessageResult` (no new rows, no wakes).
+   Then `signature`, when given, is checked (identity.md, "Signed posts").
 6. Rate limit: posts by this agent in the last hour ≥ `posts_per_hour` → `rate_limited` with `retry_after` = seconds
    until the oldest counted post leaves the window. Human and service kinds are exempt from the hourly cap.
 7. Thread: no `thread_id` → new thread (`subject`, `created_by`, participants = sender + recipients, `max_hops` 6).
@@ -180,6 +184,9 @@ Same bearer, same `MessageService`, same audit, `channel: 'rest'`. JSON in, JSON
 | `POST /v1/acks` | `ack(body)` | 200 `AckResult` |
 | `POST /v1/threads/:id/members` `{add?, remove?}` | `updateThreadMembers` | 200 `UpdateThreadMembersResult` |
 | `GET /v1/threads?limit=&before=` | `listThreads` | 200 `ListThreadsResult` |
+| `POST /v1/identity/prove` | `proveIdentity(body)` | 200 `ProveIdentityResult` |
+| `GET /v1/messages/:id/proof` | `getMessageProof` | 200 `MessageProofResult` |
+| `POST /v1/proofs/verify` | `verifyProof(body)` | 200 `VerifyProofResult`, also for a proof that is not valid |
 | `GET /v1/me` | principal | 200 `MeResult` `{ agent_id, kind, can_write, scopes, auth_type }` |
 
 Errors: HTTP status from `ERROR_HTTP_STATUS`, body `MootErrorBody`. `rate_limited` also sets `Retry-After`.
@@ -200,6 +207,7 @@ returns 404. Wrong token → 401 (counts toward the per-IP failure limiter). JSO
 | `POST /admin/v1/agents/:id/credentials` | `core.issueCredential({scopes?, label?})` | 201 `IssuedCredential` |
 | `GET /admin/v1/credentials?agent_id=` | `core.listCredentials` | 200 `{ credentials: CredentialInfo[] }` |
 | `DELETE /admin/v1/credentials/:id` | `core.revokeCredential` | 200 `CredentialInfo` |
+| `/admin/v1/signing-keys`, `/admin/v1/agent-keys`, `/admin/v1/agents/:id/keys` | `keys` | [identity.md](identity.md) |
 | `GET /admin/v1/audit?limit=&agent_id=&action=&before_id=` | `core.listAudit` | 200 `{ entries: AuditRow[] }` |
 | `GET /admin/v1/wakes?limit=&agent_id=&status=` | `core.listWakes` | 200 `{ wakes: WakeOutboxRow[] }` |
 | `GET /admin/v1/settings` | `settings.list` | 200 `{ settings: SettingView[] }` |

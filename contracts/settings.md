@@ -46,6 +46,6 @@ paused.
 
 `settings_changes` has one row per field that really changed: settings (`field = "value"`) and agents (`display_name`,
 `description`, `provider`, `can_write`, `can_broadcast`, `status`, `paused`, `limits.*`, `wake.type`, `wake.debounce_s`,
-`wake.daily_cap`, `wake.skip_intents`, `wake.url`, `wake.secret`). A wake URL or secret can carry a key, so those two rows
+`wake.daily_cap`, `wake.skip_intents`, `wake.url`, `wake.secret`, and `key`, the fingerprint of an own signing key that was added or revoked). A wake URL or secret can carry a key, so those two rows
 hold only `"set"`, `"changed"` or `null`. Written in the same transaction as the change by core's `recordChanges(tx, ctx, ...)`.
 `actor` is `AdminContext.actor`, or `admin-token`. The log is never purged.

@@ -3,6 +3,8 @@
  * protected `typ` header, so one kind can never pass as another. WebCrypto only: the same code runs on Node and Workers.
  */
 import { createHash, type webcrypto } from 'node:crypto';
+import { sha256Hex } from './crypto.js';
+import type { PostMessageInput } from './types.js';
 
 /** What Moot's own key signs. */
 export const PROOF_TYPES = ['moot-message+jwt', 'moot-identity+jwt', 'moot-approval+jwt'] as const;
@@ -132,3 +134,29 @@ export function checkStandardClaims(claims: Record<string, unknown>, issuer: str
   if (claims.exp !== undefined && (claims.exp as number) <= t) return 'expired';
   return null;
 }
+
+/**
+ * What an agent signs to post a message with its own key: every field of the post, absent ones as null. Moot rebuilds
+ * this from the post it receives and refuses the post when anything differs.
+ */
+export function postSignatureClaims(agentId: string, audience: string, post: PostMessageInput, iat: number): Record<string, unknown> {
+  return {
+    iss: agentId,
+    aud: audience,
+    iat,
+    jti: post.idempotency_key ?? null,
+    to: post.to === undefined || post.to === null ? null : [post.to].flat(),
+    thread_id: post.thread_id ?? null,
+    thread_kind: post.thread_kind ?? null,
+    subject: post.subject ?? null,
+    intent: post.intent ?? null,
+    in_reply_to: post.in_reply_to ?? null,
+    mentions: post.mentions ?? [],
+    body_sha256: sha256Hex(post.body)
+  };
+}
+
+/** A signed post must be this fresh, in seconds, in either direction. */
+export const POST_SIGNATURE_MAX_AGE_S = 300;
+/** A request to register a key can wait this long, in seconds, for the owner. */
+export const KEY_REGISTRATION_MAX_AGE_S = 7 * 24 * 3600;

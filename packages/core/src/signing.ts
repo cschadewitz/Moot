@@ -13,6 +13,7 @@ import {
   verifyJws,
   type Db,
   type JwkSet,
+  type Logger,
   type MootConfig,
   type PrivateJwk,
   type ProofType,
@@ -23,7 +24,10 @@ import {
   type VerifyResult
 } from '@moot/shared';
 
-const jwk = (x: string): PublicJwk => ({ kty: 'OKP', crv: 'Ed25519', x });
+/** The stored key cannot be opened. Raised before anything is written, so a transaction can go on without it. */
+export class SigningKeyUnreadable extends Error {}
+
+export const jwk = (x: string): PublicJwk => ({ kty: 'OKP', crv: 'Ed25519', x });
 
 /** Makes a key and stores it as the active one, unless there is one already. */
 export async function insertActiveKey(q: Queryable, box: SecretBox): Promise<void> {
@@ -48,7 +52,7 @@ export function createSigning(db: Db, config: MootConfig): SigningService {
     try {
       d = box.decrypt(row.private_key_ciphertext);
     } catch {
-      throw new Error('The signing key could not be decrypted (MOOT_ENCRYPTION_KEY changed?). Rotate the signing key to make a new one.');
+      throw new SigningKeyUnreadable('The signing key could not be decrypted (MOOT_ENCRYPTION_KEY changed?). Rotate the signing key to make a new one.');
     }
     return { ...jwk(row.public_key), d };
   }
@@ -80,6 +84,22 @@ export function createSigning(db: Db, config: MootConfig): SigningService {
         r = await find();
       }
       return { keys: r.rows.map((k) => publishedJwk(jwk(k.public_key))) };
+    }
+  };
+}
+
+/** Signs the message that insertMessage stores. */
+export type MessageSigner = (tx: Queryable, claims: Record<string, unknown> & { iat: number }) => Promise<string | null>;
+
+/** Mail still goes through when the signing key cannot be opened: the message then has no proof, and the log says why. */
+export function createMessageSigner(signing: SigningService, logger: Logger): MessageSigner {
+  return async (tx, claims) => {
+    try {
+      return (await signing.sign('moot-message+jwt', claims, tx)).token;
+    } catch (err) {
+      if (!(err instanceof SigningKeyUnreadable)) throw err;
+      logger.error('message stored without a proof', { message_id: claims.jti, err: err.message });
+      return null;
     }
   };
 }

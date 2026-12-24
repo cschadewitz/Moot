@@ -47,6 +47,8 @@ import { changeMembers, parseMemberChange } from './groups.js';
 import type { MaintenanceModule } from './maintenance.js';
 import type { CoreMessages } from './messages.js';
 import { listAllThreads, postAsOwner } from './owner.js';
+import type { MessageSigner } from './signing.js';
+import { SIGNED_BY } from './identity.js';
 import { loadThreadView } from './threads.js';
 import { asInput, invalid, iso, isoReq, isPlainObject, lockAgentNames, optBool, optClampedInt, optInt, optString } from './util.js';
 
@@ -143,7 +145,8 @@ export function createCoreAdmin(
   audit: AuditLog,
   maintenance: MaintenanceModule,
   messages: CoreMessages,
-  settings: SettingsService
+  settings: SettingsService,
+  sign: MessageSigner
 ): CoreAdmin {
   const box = createSecretBox(config.encryptionKey);
 
@@ -603,11 +606,11 @@ export function createCoreAdmin(
       return listAllThreads(db, q);
     },
     async postAsOwner(ctx, input) {
-      return postAsOwner({ db, messages, settings, joinedGroup: (threadId) => record(ctx, 'threads.members', threadId) }, ctx, input);
+      return postAsOwner({ db, messages, settings, sign, joinedGroup: (threadId) => record(ctx, 'threads.members', threadId) }, ctx, input);
     },
     async updateThreadMembers(ctx: AdminContext, input: UpdateThreadMembersInput): Promise<UpdateThreadMembersResult> {
       const change = parseMemberChange(input);
-      const result = await db.transaction((tx) => changeMembers(tx, change, null));
+      const result = await db.transaction((tx) => changeMembers(tx, change, null, sign));
       await record(ctx, 'threads.members', result.thread_id);
       return result;
     },
@@ -628,8 +631,9 @@ export function createCoreAdmin(
         source: MessageSource;
         mentions: string[];
         mention_names: string[];
+        signed_by: 'agent' | 'moot' | null;
       }>(
-        `SELECT id, seq, thread_id, from_agent, body, intent, in_reply_to, hop, created_at, source, mentions, mention_names
+        `SELECT id, seq, thread_id, from_agent, body, intent, in_reply_to, hop, created_at, source, mentions, mention_names, ${SIGNED_BY}
            FROM messages WHERE thread_id = $1 ORDER BY seq ASC`,
         [threadId]
       );
@@ -659,6 +663,7 @@ export function createCoreAdmin(
           thread_kind: thread.kind,
           mentions: x.mentions,
           mention_names: x.mention_names,
+          signed_by: x.signed_by,
           expects_reply: recipients.some((r) => r.expects_reply),
           recipients
         };

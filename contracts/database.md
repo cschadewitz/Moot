@@ -28,6 +28,10 @@ before it keeps working while the new one rolls out. That server does not know `
 `0007_mention_names.sql` is lead-owned: `messages.mention_names`, written by core with `mentions`. It only adds a column
 with a default, so a server built before it keeps working.
 
+`0009_identity.sql` is lead-owned: `signing_keys` (Moot's own, private half sealed) and `agent_keys` (public keys only), both used by core only,
+and `messages.proof` and `messages.agent_signature` ([identity.md](identity.md)). It only adds, so a server built before it keeps
+working; the messages it stores have no proof.
+
 `0005_shared_indexes.sql` is lead-owned like `0001`: shared indexes on shared tables (today
 `deliveries_woken_unread_idx` for delivery's wake-no-read monitor).
 

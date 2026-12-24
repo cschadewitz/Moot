@@ -1,4 +1,4 @@
-import type { AgentDirectory, AuditLog, CoreAdmin, Db, HealthService, Logger, Maintenance, MessageService, MootConfig, Notifier, SettingsService, SigningService, StatsService, TokenVerifier } from '@moot/shared';
+import type { AgentDirectory, AuditLog, CoreAdmin, Db, HealthService, IdentityService, KeyAdmin, Logger, Maintenance, MessageService, MootConfig, Notifier, SettingsService, SigningService, StatsService, TokenVerifier } from '@moot/shared';
 import { createCoreAdmin } from './admin.js';
 import { createAgentDirectory } from './agents.js';
 import { createAuditLog } from './audit.js';
@@ -7,7 +7,9 @@ import { createMaintenance } from './maintenance.js';
 import { createMessageService } from './messages.js';
 import { createNotifier } from './notifier.js';
 import { createSettings } from './settings.js';
-import { createSigning } from './signing.js';
+import { createIdentity } from './identity.js';
+import { createKeyAdmin } from './keys.js';
+import { createMessageSigner, createSigning } from './signing.js';
 import { createStats } from './stats.js';
 import { createStaticTokenVerifier } from './tokens.js';
 
@@ -30,6 +32,8 @@ export interface Core {
   health: HealthService;
   /** Statements signed with Moot's own key. */
   signing: SigningService;
+  identity: IdentityService;
+  keys: KeyAdmin;
 }
 
 /** Core mailbox: agents, credentials, threads, messages, limits, audit, owner alerts, retention. */
@@ -37,16 +41,19 @@ export function createCore(deps: CoreDeps): Core {
   const { db, config, logger } = deps;
   const audit = createAuditLog(db, config, logger);
   const signing = createSigning(db, config);
+  const sign = createMessageSigner(signing, logger);
   const settings = createSettings(db, config, audit);
-  const notifier = createNotifier(db, config, logger, audit, settings);
+  const notifier = createNotifier(db, config, logger, audit, settings, sign);
   const agents = createAgentDirectory(db, config, logger);
-  const messages = createMessageService({ db, config, logger, audit, notifier, settings });
+  const messages = createMessageService({ db, config, logger, audit, notifier, settings, sign });
   const staticTokens = createStaticTokenVerifier(db, logger, audit, notifier);
   const maintenance = createMaintenance(db, settings, logger, notifier);
-  const admin = createCoreAdmin(db, config, audit, maintenance, messages, settings);
+  const admin = createCoreAdmin(db, config, audit, maintenance, messages, settings, sign);
   const stats = createStats(db);
   const health = createHealth(db, settings);
-  return { audit, notifier, agents, messages, staticTokens, admin, maintenance, settings, stats, health, signing };
+  const identity = createIdentity({ db, config, audit, settings, signing });
+  const keys = createKeyAdmin(db, config, audit);
+  return { audit, notifier, agents, messages, staticTokens, admin, maintenance, settings, stats, health, signing, identity, keys };
 }
 
 export type { AdminAgentViewWithSecret } from './admin.js';

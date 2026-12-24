@@ -95,7 +95,7 @@ function mentioned(m: Message): Html | false {
 function message(m: Message, n: number, t: ThreadView, agents: Agents, terms: readonly string[], link: (id: string) => Html | false): Html {
   return html`<li id="m-${n}" class="card threads-message">
 <div class="threads-meta"><strong>${agentText(agents, m.from)}</strong>${time(m.created_at)}<span class="muted">#${n}</span></div>
-<div class="threads-meta muted">${m.intent && html`<span>Intent: ${m.intent}</span>`}${m.in_reply_to && link(m.in_reply_to)}<span>Reply chain: ${m.hop} of ${t.max_hops}</span></div>
+<div class="threads-meta muted">${m.intent && html`<span>Intent: ${m.intent}</span>`}${m.in_reply_to && link(m.in_reply_to)}<span>Reply chain: ${m.hop} of ${t.max_hops}</span>${m.signed_by === 'agent' && html`<span>Signed with its own key</span>`}</div>
 ${
   // Core refuses empty messages, so an empty text is one that the retention purge removed.
   m.body === '' ? html`<p class="muted"><em>Text removed: it was older than the time message text is kept.</em></p>` : html`<div class="threads-text" dir="auto">${messageText(m.body, [...m.mentions, ...m.mention_names], terms)}</div>`

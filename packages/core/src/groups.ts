@@ -7,6 +7,7 @@ import {
   type UpdateThreadMembersResult
 } from '@moot/shared';
 import { SYSTEM_AGENT_ID, type AgentRow } from './agents.js';
+import type { MessageSigner } from './signing.js';
 import { insertMessage } from './store.js';
 import { threadClosed } from './threads.js';
 import { asInput, invalid, optString } from './util.js';
@@ -155,7 +156,7 @@ export function parseMemberChange(raw: unknown): MemberChange {
  * Add and remove members of a group, inside the caller's transaction. `by` is the member asking, or null for the
  * owner acting from the admin side, who needs no membership and may change anyone.
  */
-export async function changeMembers(tx: Queryable, c: MemberChange, by: { id: string; human: boolean } | null): Promise<UpdateThreadMembersResult> {
+export async function changeMembers(tx: Queryable, c: MemberChange, by: { id: string; human: boolean } | null, sign: MessageSigner): Promise<UpdateThreadMembersResult> {
   // The same lock a post takes, so a message goes to the members before the change or after it, never a mix.
   const th = await tx.query<{ kind: ThreadKind; status: string; closed_reason: string | null; created_by: string }>(
     'SELECT kind, status, closed_reason, created_by FROM threads WHERE id = $1 FOR UPDATE',
@@ -204,7 +205,7 @@ export async function changeMembers(tx: Queryable, c: MemberChange, by: { id: st
       idempotencyKey: null,
       recipients: await groupRecipients(tx, c.threadId, undefined),
       wake: []
-    });
+    }, sign);
   }
   return { thread_id: c.threadId, members: await loadMembers(), added, removed };
 }

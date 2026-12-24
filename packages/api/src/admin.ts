@@ -10,6 +10,7 @@ import { clientIp, emptyResponse, jsonResponse, readJsonObject } from './http.js
 import { intParam, restErrorResponse, strParam } from './rest.js';
 import type { ApiRuntime } from './types.js';
 import {
+  AddAgentKeySchema,
   AdminThreadMembersSchema,
   BindClientSchema,
   CloseThreadSchema,
@@ -67,7 +68,7 @@ function param(c: Context, name: string): string {
 }
 
 export function registerAdmin(routes: Hono, rt: ApiRuntime): void {
-  const { core, oauth, ingest, settings, stats, health } = rt.admin;
+  const { core, oauth, ingest, settings, stats, health, keys } = rt.admin;
 
   const handle =
     (fn: AdminHandler) =>
@@ -123,6 +124,20 @@ export function registerAdmin(routes: Hono, rt: ApiRuntime): void {
     })
   );
   routes.delete('/admin/v1/credentials/:id', handle(async (c, a) => jsonResponse(200, await core.revokeCredential(a, param(c, 'id')))));
+
+  // Signing keys
+  routes.get('/admin/v1/signing-keys', handle(async (_c, a) => jsonResponse(200, { keys: await keys.listSigningKeys(a) })));
+  routes.post('/admin/v1/signing-keys/rotate', handle(async (_c, a) => jsonResponse(201, await keys.rotateSigningKey(a))));
+  routes.delete('/admin/v1/signing-keys/:kid', handle(async (c, a) => jsonResponse(200, await keys.revokeSigningKey(a, param(c, 'kid')))));
+  routes.get('/admin/v1/agent-keys', handle(async (c, a) => jsonResponse(200, { keys: await keys.listAgentKeys(a, strParam(c.req.query('agent_id'))) })));
+  routes.delete('/admin/v1/agent-keys/:kid', handle(async (c, a) => jsonResponse(200, await keys.revokeAgentKey(a, param(c, 'kid')))));
+  routes.post(
+    '/admin/v1/agents/:id/keys',
+    handle(async (c, a) => {
+      const id = param(c, 'id');
+      return jsonResponse(201, await keys.addAgentKey(a, id, parseInput(AddAgentKeySchema, await body(c), 'agent key')));
+    })
+  );
 
   // Audit and wakes
   routes.get(

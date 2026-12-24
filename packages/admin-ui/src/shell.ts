@@ -8,6 +8,7 @@ import {
   type AdminContext,
   type CoreAdmin,
   type HealthService,
+  type KeyAdmin,
   type Logger,
   type MootConfig,
   type OAuthClientAdmin,
@@ -29,6 +30,7 @@ export interface AdminUiDeps {
   settings: SettingsService;
   stats: StatsService;
   health: HealthService;
+  keys: KeyAdmin;
 }
 
 const MAX_FORM_BYTES = 128 * 1024;

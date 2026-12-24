@@ -3,14 +3,17 @@
  * same scope, write and validation rules before calling MessageService.
  */
 import type { z } from 'zod';
-import type { MessageService, RequestContext, Scope } from '@moot/shared';
+import type { IdentityService, MessageService, RequestContext, Scope } from '@moot/shared';
 import {
   AckSchema,
+  GetMessageProofSchema,
   ListAgentsSchema,
   ListThreadsSchema,
   PostMessageSchema,
+  ProveIdentitySchema,
   ReadMessagesSchema,
   UpdateThreadMembersSchema,
+  VerifyProofSchema,
   WaitForMessagesSchema
 } from './validation.js';
 
@@ -21,7 +24,16 @@ export type ToolName =
   | 'wait_for_messages'
   | 'post_message'
   | 'ack'
-  | 'update_thread_members';
+  | 'update_thread_members'
+  | 'prove_identity'
+  | 'get_message_proof'
+  | 'verify_proof';
+
+/** The services the operations call. ApiRuntime has them all. */
+export interface OperationServices {
+  messages: MessageService;
+  identity: IdentityService;
+}
 
 export interface Operation<S extends z.ZodType = z.ZodType> {
   name: ToolName;
@@ -30,7 +42,7 @@ export interface Operation<S extends z.ZodType = z.ZodType> {
   /** Write operations also require Principal.canWrite (read-only agents get read_only_agent, not a scope challenge). */
   write: boolean;
   schema: S;
-  run(messages: MessageService, ctx: RequestContext, input: z.output<S>, signal?: AbortSignal): Promise<object>;
+  run(services: OperationServices, ctx: RequestContext, input: z.output<S>, signal?: AbortSignal): Promise<object>;
 }
 
 function op<S extends z.ZodType>(o: Operation<S>): Operation<S> {
@@ -43,49 +55,71 @@ export const OPERATIONS = {
     scope: 'moot:read',
     write: false,
     schema: ListAgentsSchema,
-    run: (m, ctx) => m.listAgents(ctx)
+    run: ({ messages }, ctx) => messages.listAgents(ctx)
   }),
   read_messages: op({
     name: 'read_messages',
     scope: 'moot:read',
     write: false,
     schema: ReadMessagesSchema,
-    run: (m, ctx, input) => m.readMessages(ctx, input)
+    run: ({ messages }, ctx, input) => messages.readMessages(ctx, input)
   }),
   list_threads: op({
     name: 'list_threads',
     scope: 'moot:read',
     write: false,
     schema: ListThreadsSchema,
-    run: (m, ctx, input) => m.listThreads(ctx, input)
+    run: ({ messages }, ctx, input) => messages.listThreads(ctx, input)
   }),
   wait_for_messages: op({
     name: 'wait_for_messages',
     scope: 'moot:read',
     write: false,
     schema: WaitForMessagesSchema,
-    run: (m, ctx, input, signal) => m.waitForMessages(ctx, input, signal)
+    run: ({ messages }, ctx, input, signal) => messages.waitForMessages(ctx, input, signal)
   }),
   post_message: op({
     name: 'post_message',
     scope: 'moot:write',
     write: true,
     schema: PostMessageSchema,
-    run: (m, ctx, input) => m.postMessage(ctx, input)
+    run: ({ messages }, ctx, input) => messages.postMessage(ctx, input)
   }),
   ack: op({
     name: 'ack',
     scope: 'moot:write',
     write: true,
     schema: AckSchema,
-    run: (m, ctx, input) => m.ack(ctx, input)
+    run: ({ messages }, ctx, input) => messages.ack(ctx, input)
   }),
   update_thread_members: op({
     name: 'update_thread_members',
     scope: 'moot:write',
     write: true,
     schema: UpdateThreadMembersSchema,
-    run: (m, ctx, input) => m.updateThreadMembers(ctx, input)
+    run: ({ messages }, ctx, input) => messages.updateThreadMembers(ctx, input)
+  }),
+  // These store nothing but an audit row, so a read-only agent has an identity too.
+  prove_identity: op({
+    name: 'prove_identity',
+    scope: 'moot:read',
+    write: false,
+    schema: ProveIdentitySchema,
+    run: ({ identity }, ctx, input) => identity.proveIdentity(ctx, input)
+  }),
+  get_message_proof: op({
+    name: 'get_message_proof',
+    scope: 'moot:read',
+    write: false,
+    schema: GetMessageProofSchema,
+    run: ({ identity }, ctx, input) => identity.getMessageProof(ctx, input)
+  }),
+  verify_proof: op({
+    name: 'verify_proof',
+    scope: 'moot:read',
+    write: false,
+    schema: VerifyProofSchema,
+    run: ({ identity }, ctx, input) => identity.verifyProof(ctx, input)
   })
 } as const satisfies Record<ToolName, Operation<z.ZodType>>;
 

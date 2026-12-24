@@ -1,5 +1,6 @@
 import { type AuditLog, type Db, type Logger, type MootConfig, type NotificationKind, type Notifier, type SettingsService } from '@moot/shared';
 import { SYSTEM_AGENT_ID } from './agents.js';
+import type { MessageSigner } from './signing.js';
 import { insertMessage, insertThread } from './store.js';
 import { holdSettings, lockSender } from './util.js';
 
@@ -11,7 +12,7 @@ import { holdSettings, lockSender } from './util.js';
  * `text` must be built from ids and counts only: the recipient is an AI agent, so untrusted text
  * (message bodies, subjects) must never be forwarded through an alert.
  */
-export function createNotifier(db: Db, config: MootConfig, logger: Logger, audit: AuditLog, settings: SettingsService): Notifier {
+export function createNotifier(db: Db, config: MootConfig, logger: Logger, audit: AuditLog, settings: SettingsService, sign: MessageSigner): Notifier {
   return {
     async notifyOwner(kind: NotificationKind, text: string, opts?: { dedupeKey?: string }): Promise<void> {
       try {
@@ -52,7 +53,7 @@ export function createNotifier(db: Db, config: MootConfig, logger: Logger, audit
             source: 'service',
             idempotencyKey: null,
             recipients: [target]
-          });
+          }, sign);
           return { type: 'sent' as const, messageId: msg?.id ?? null, threadId };
         });
 

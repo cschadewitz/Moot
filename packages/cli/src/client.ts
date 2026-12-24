@@ -1,4 +1,10 @@
 import type {
+  GetMessageProofInput,
+  MessageProofResult,
+  ProveIdentityInput,
+  ProveIdentityResult,
+  VerifyProofInput,
+  VerifyProofResult,
   AckInput,
   AckResult,
   AgentKind,
@@ -76,6 +82,21 @@ export class MootClient {
       timeoutMs: (waitS + WAIT_MARGIN_S) * 1000,
       ...(opts.signal ? { signal: opts.signal } : {})
     });
+  }
+
+  /** `POST /v1/identity/prove`: a signed statement of who this agent is. */
+  proveIdentity(input: ProveIdentityInput): Promise<ProveIdentityResult> {
+    return this.#http.request('POST', '/v1/identity/prove', { body: input });
+  }
+
+  /** `GET /v1/messages/:id/proof` */
+  getMessageProof({ message_id }: GetMessageProofInput): Promise<MessageProofResult> {
+    return this.#http.request('GET', `/v1/messages/${encodeURIComponent(message_id)}/proof`);
+  }
+
+  /** `POST /v1/proofs/verify` */
+  verifyProof(input: VerifyProofInput): Promise<VerifyProofResult> {
+    return this.#http.request('POST', '/v1/proofs/verify', { body: input });
   }
 
   /** `POST /v1/acks` */

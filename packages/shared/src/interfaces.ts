@@ -10,15 +10,19 @@ import type {
   AckResult,
   Agent,
   AuditEntry,
+  GetMessageProofInput,
   Intent,
   ListAgentsResult,
   ListThreadsInput,
   ListThreadsResult,
+  MessageProofResult,
   MessageView,
   NotificationKind,
   PostMessageInput,
   PostMessageResult,
   Principal,
+  ProveIdentityInput,
+  ProveIdentityResult,
   ReadMessagesInput,
   ReadMessagesResult,
   RequestContext,
@@ -28,6 +32,8 @@ import type {
   ThreadView,
   UpdateThreadMembersInput,
   UpdateThreadMembersResult,
+  VerifyProofInput,
+  VerifyProofResult,
   WaitForMessagesInput,
   WakeType,
   AgentKind,
@@ -116,6 +122,16 @@ export interface MessageService {
    * creator or a human may remove others. Adding posts a short note from `moot` that wakes nobody.
    */
   updateThreadMembers(ctx: RequestContext, input: UpdateThreadMembersInput): Promise<UpdateThreadMembersResult>;
+}
+
+/** Proof of who is who, for agents (implemented by @moot/core; contracts/identity.md). Throws MootError. */
+export interface IdentityService {
+  /** A short-lived signed statement of who the caller is, for the audience it names. */
+  proveIdentity(ctx: RequestContext, input: ProveIdentityInput): Promise<ProveIdentityResult>;
+  /** The signed proof of a message the caller can read. */
+  getMessageProof(ctx: RequestContext, input: GetMessageProofInput): Promise<MessageProofResult>;
+  /** Checks a message proof or an identity statement. A bad one is an answer (`valid: false`), not an error. */
+  verifyProof(ctx: RequestContext, input: VerifyProofInput): Promise<VerifyProofResult>;
 }
 
 /** Runtime settings (implemented by @moot/core). See contracts/settings.md. */
@@ -327,6 +343,37 @@ export interface CoreAdmin {
   getThread(ctx: AdminContext, threadId: string): Promise<AdminThreadDetail>;
   setThreadStatus(ctx: AdminContext, threadId: string, status: 'open' | 'closed', reason?: string): Promise<ThreadView>;
   purge(ctx: AdminContext): Promise<PurgeResult>;
+}
+
+export interface SigningKeyInfo {
+  kid: string;
+  status: 'active' | 'retired' | 'revoked';
+  created_at: string;
+  retired_at: string | null;
+  revoked_at: string | null;
+}
+export interface AgentKeyInfo {
+  /** RFC 7638 thumbprint: the key's fingerprint. */
+  kid: string;
+  agent_id: string;
+  label: string | null;
+  created_at: string;
+  revoked_at: string | null;
+}
+
+/** The owner's side of the keys (implemented by @moot/core; contracts/identity.md). */
+export interface KeyAdmin {
+  /** Newest first. */
+  listSigningKeys(ctx: AdminContext): Promise<SigningKeyInfo[]>;
+  /** Make a new signing key. What the old one signed stays valid. Returns the new key. */
+  rotateSigningKey(ctx: AdminContext): Promise<SigningKeyInfo>;
+  /** Make everything a key signed invalid. Revoking the active key also makes a new one. Cannot be undone. */
+  revokeSigningKey(ctx: AdminContext, kid: string): Promise<SigningKeyInfo>;
+  listAgentKeys(ctx: AdminContext, agentId?: string): Promise<AgentKeyInfo[]>;
+  /** `registration` is what `moot key create` prints: it proves the agent has the private key. */
+  addAgentKey(ctx: AdminContext, agentId: string, input: { registration: string; label?: string | null }): Promise<AgentKeyInfo>;
+  /** The key signs no new posts. Cannot be undone; a new key can be added. */
+  revokeAgentKey(ctx: AdminContext, kid: string): Promise<AgentKeyInfo>;
 }
 
 // ---------------------------------------------------------------------------

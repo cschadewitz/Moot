@@ -18,6 +18,7 @@ import {
 import { loadAgentRow, SYSTEM_AGENT_ID, type AgentRow } from './agents.js';
 import { changeMembers } from './groups.js';
 import { decodeCursor, encodeCursor, type CoreMessages } from './messages.js';
+import type { MessageSigner } from './signing.js';
 import { THREAD_VIEW_COLUMNS, toThreadView, type ThreadViewRow } from './threads.js';
 import { asInput, invalid, optClampedInt, optString } from './util.js';
 
@@ -61,6 +62,7 @@ export interface OwnerPostDeps {
   db: Db;
   messages: Pick<CoreMessages, 'postMessage' | 'postJoining'>;
   settings: SettingsService;
+  sign: MessageSigner;
   /** Told once a post that joined a group is stored. */
   joinedGroup(threadId: string): Promise<void>;
 }
@@ -128,7 +130,7 @@ export async function postAsOwner(deps: OwnerPostDeps, ctx: AdminContext, raw: O
     const join = async (tx: Queryable): Promise<void> => {
       if (kind === 'group') {
         // The way any new member joins, note included. Does nothing for a member.
-        joinedGroup = (await changeMembers(tx, { threadId, add: [me.id], remove: [] }, null)).added.length > 0;
+        joinedGroup = (await changeMembers(tx, { threadId, add: [me.id], remove: [] }, null, deps.sign)).added.length > 0;
       } else {
         await tx.query('INSERT INTO thread_participants (thread_id, agent_id) VALUES ($1, $2) ON CONFLICT DO NOTHING', [threadId, me.id]);
       }

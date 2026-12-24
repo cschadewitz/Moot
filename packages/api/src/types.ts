@@ -4,12 +4,15 @@ import type {
   CoreAdmin,
   EventsService,
   HealthService,
+  IdentityService,
   IngestSourceAdmin,
+  KeyAdmin,
   Logger,
   MessageService,
   MootConfig,
   OAuthClientAdmin,
   SettingsService,
+  SigningService,
   StatsService,
   TokenVerifier
 } from '@moot/shared';
@@ -21,9 +24,12 @@ export interface ApiDeps {
   logger: Logger;
   audit: AuditLog;
   messages: MessageService;
+  identity: IdentityService;
+  /** Whose public keys are published. */
+  signing: Pick<SigningService, 'jwks'>;
   events: EventsService;
   verifiers: TokenVerifier[];
-  admin: { core: CoreAdmin; oauth: OAuthClientAdmin; ingest: IngestSourceAdmin; settings: SettingsService; stats: StatsService; health: HealthService };
+  admin: { core: CoreAdmin; oauth: OAuthClientAdmin; ingest: IngestSourceAdmin; settings: SettingsService; stats: StatsService; health: HealthService; keys: KeyAdmin };
 }
 
 export interface ApiModule {

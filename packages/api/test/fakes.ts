@@ -8,6 +8,7 @@ import {
   type AdminContext,
   type AdminListThreadsQuery,
   type AgentHealth,
+  type AgentKeyInfo,
   type AdminThreadDetail,
   type AuditEntry,
   type AuditLog,
@@ -18,12 +19,15 @@ import {
   type CredentialInfo,
   type EventsService,
   type HealthService,
+  type IdentityService,
   type IngestSourceAdmin,
   type IngestSourceView,
   type IssuedCredential,
+  type KeyAdmin,
   type ListAgentsResult,
   type ListThreadsInput,
   type ListThreadsResult,
+  type MessageProofResult,
   type MessageService,
   type MessageStats,
   type MessageView,
@@ -34,6 +38,8 @@ import {
   type PostMessageInput,
   type PostMessageResult,
   type Principal,
+  type ProveIdentityInput,
+  type ProveIdentityResult,
   type PurgeResult,
   type ReadMessagesInput,
   type ReadMessagesResult,
@@ -42,6 +48,7 @@ import {
   type SettingsChange,
   type SettingsService,
   type SettingView,
+  type SigningKeyInfo,
   type StatsQuery,
   type StatsService,
   type ThreadView,
@@ -49,6 +56,8 @@ import {
   type UpdateAgentInput,
   type UpdateThreadMembersInput,
   type UpdateThreadMembersResult,
+  type VerifyProofInput,
+  type VerifyProofResult,
   type WaitForMessagesInput,
   type WakeConfigInput,
   type WakeOutboxRow
@@ -157,6 +166,7 @@ export const SAMPLE_MESSAGE: MessageView = {
   thread_kind: 'direct',
   mentions: [],
   mention_names: [],
+  signed_by: 'moot',
   expects_reply: true,
   acked: false
 };
@@ -201,6 +211,51 @@ export class FakeMessages extends Recorder implements MessageService {
   async updateThreadMembers(ctx: RequestContext, input: UpdateThreadMembersInput): Promise<UpdateThreadMembersResult> {
     this.rec('updateThreadMembers', ctx, input);
     return { thread_id: input.thread_id, members: ['grok', ...(input.add ?? [])], added: input.add ?? [], removed: input.remove ?? [] };
+  }
+}
+
+export class FakeIdentity extends Recorder implements IdentityService {
+  async proveIdentity(ctx: RequestContext, input: ProveIdentityInput): Promise<ProveIdentityResult> {
+    this.rec('proveIdentity', ctx, input);
+    return { proof: 'a.b.c', expires_at: '2026-12-15T10:10:00.000Z', keys_url: 'https://moot.test/.well-known/moot-keys.json' };
+  }
+  async getMessageProof(ctx: RequestContext, input: { message_id: string }): Promise<MessageProofResult> {
+    this.rec('getMessageProof', ctx, input);
+    return { message_id: input.message_id, signed_by: 'moot', proof: 'a.b.c', keys_url: 'https://moot.test/.well-known/moot-keys.json' };
+  }
+  async verifyProof(ctx: RequestContext, input: VerifyProofInput): Promise<VerifyProofResult> {
+    this.rec('verifyProof', ctx, input);
+    return { valid: false, reason: 'malformed', explanation: 'x' };
+  }
+}
+
+const SIGNING_KEY: SigningKeyInfo = { kid: 'kid-1', status: 'active', created_at: '2026-12-15T10:00:00.000Z', retired_at: null, revoked_at: null };
+const AGENT_KEY: AgentKeyInfo = { kid: 'kid-a', agent_id: 'grok', label: null, created_at: '2026-12-15T10:00:00.000Z', revoked_at: null };
+
+export class FakeKeys extends Recorder implements KeyAdmin {
+  async listSigningKeys(ctx: AdminContext): Promise<SigningKeyInfo[]> {
+    this.rec('listSigningKeys', ctx);
+    return [SIGNING_KEY];
+  }
+  async rotateSigningKey(ctx: AdminContext): Promise<SigningKeyInfo> {
+    this.rec('rotateSigningKey', ctx);
+    return SIGNING_KEY;
+  }
+  async revokeSigningKey(ctx: AdminContext, kid: string): Promise<SigningKeyInfo> {
+    this.rec('revokeSigningKey', ctx, kid);
+    return { ...SIGNING_KEY, kid, status: 'revoked' };
+  }
+  async listAgentKeys(ctx: AdminContext, agentId?: string): Promise<AgentKeyInfo[]> {
+    this.rec('listAgentKeys', ctx, agentId);
+    return [AGENT_KEY];
+  }
+  async addAgentKey(ctx: AdminContext, agentId: string, input: { registration: string; label?: string | null }): Promise<AgentKeyInfo> {
+    this.rec('addAgentKey', ctx, agentId, input);
+    return { ...AGENT_KEY, agent_id: agentId };
+  }
+  async revokeAgentKey(ctx: AdminContext, kid: string): Promise<AgentKeyInfo> {
+    this.rec('revokeAgentKey', ctx, kid);
+    return { ...AGENT_KEY, kid };
   }
 }
 
@@ -457,6 +512,8 @@ export interface Harness {
   settings: FakeSettings;
   stats: FakeStats;
   health: FakeHealth;
+  identity: FakeIdentity;
+  keys: FakeKeys;
   logged: Array<{ level: string; msg: string; fields?: Record<string, unknown> }>;
 }
 
@@ -473,6 +530,8 @@ export function makeHarness(configOverrides: Partial<MootConfig> = {}): Harness 
   const settings = new FakeSettings();
   const stats = new FakeStats();
   const health = new FakeHealth();
+  const identity = new FakeIdentity();
+  const keys = new FakeKeys();
   const logged: Harness['logged'] = [];
   const logger = {
     ...silentLogger,
@@ -485,11 +544,13 @@ export function makeHarness(configOverrides: Partial<MootConfig> = {}): Harness 
     logger,
     audit,
     messages,
+    identity,
+    signing: { jwks: async () => ({ keys: [] }) },
     events,
     verifiers: [staticVerifier, oauthVerifier],
-    admin: { core, oauth, ingest, settings, stats, health }
+    admin: { core, oauth, ingest, settings, stats, health, keys }
   });
-  return { app: routes, config, messages, events, audit, staticVerifier, oauthVerifier, core, oauth, ingest, settings, stats, health, logged };
+  return { app: routes, config, messages, events, audit, staticVerifier, oauthVerifier, core, oauth, ingest, settings, stats, health, identity, keys, logged };
 }
 
 export interface JsonReply {

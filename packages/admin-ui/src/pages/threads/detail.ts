@@ -35,8 +35,8 @@ export interface DetailInput {
 
 /**
  * Message text with the stored mentions, by name or id, marked. Text only: no links, no markup. Code is skipped, as in
- * parseMentions, so what is marked is what counted. `others` are the names and ids of agents that were not mentioned: a
- * longer one of those is not marked in part.
+ * parseMentions. `others` are the names and ids of agents that were not mentioned: a longer one of those is not marked
+ * in part. Those are today's names, so a mark can be missing after a rename: `mentioned` shows what counted.
  */
 export function messageText(body: string, mentions: readonly string[], others: readonly string[] = []): Html {
   if (mentions.length === 0) return html`${body}`;
@@ -85,6 +85,13 @@ ${r.map((x) => html`<tr><td>${agentText(agents, x.agent_id)}</td><td>${x.expects
 </tbody></table></div></details>`;
 }
 
+/** Who the message mentioned, from what was stored with it. Messages from before Moot kept names show ids only. */
+function mentioned(m: Message): Html | false {
+  if (m.mentions.length === 0) return false;
+  const names = m.mentions.map((id, i) => (m.mention_names[i] !== undefined ? `${m.mention_names[i]} (${id})` : id));
+  return html`<p class="muted threads-help">Mentioned: ${names.join(', ')}</p>`;
+}
+
 function message(m: Message, n: number, t: ThreadView, agents: Agents, terms: readonly string[], link: (id: string) => Html | false): Html {
   return html`<li id="m-${n}" class="card threads-message">
 <div class="threads-meta"><strong>${agentText(agents, m.from)}</strong>${time(m.created_at)}<span class="muted">#${n}</span></div>
@@ -93,6 +100,7 @@ ${
   // Core refuses empty messages, so an empty text is one that the retention purge removed.
   m.body === '' ? html`<p class="muted"><em>Text removed: it was older than the time message text is kept.</em></p>` : html`<div class="threads-text" dir="auto">${messageText(m.body, [...m.mentions, ...m.mention_names], terms)}</div>`
 }
+${mentioned(m)}
 ${recipients(m, agents)}
 </li>`;
 }

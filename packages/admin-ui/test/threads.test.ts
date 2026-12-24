@@ -112,6 +112,14 @@ describe('thread page', () => {
     );
   });
 
+  it('still shows who was mentioned after an agent gets a longer name that fits the text', async () => {
+    const old = msg(1, { body: '@Release Bot can wait', mentions: ['agent-1'], mention_names: ['Release'] });
+    const agents = [...AGENTS, agent('agent-1', { display_name: 'Renamed' }), agent('agent-2', { display_name: 'Release Bot' })];
+    const text = await setup({ agents, detail: { thread: thread({ kind: 'group' }), messages: [old, msg(2, { mentions: ['grok'] })] } }).page('/admin/threads/thr_1');
+    expect(text).toContain('Mentioned: Release (agent-1)');
+    expect(text).toContain('Mentioned: grok</p>');
+  });
+
   it('allows the @name script only where a message can be written, and passes its ids on', async () => {
     const { get, page, post, posts } = setup({ agents: [...AGENTS, agent('evil', { display_name: '"><script>x' })], detail: { thread: thread({ kind: 'group' }) } });
     for (const [path, script] of [['/admin/threads/thr_1', true], ['/admin/threads/new?kind=group', true], ['/admin/threads', false]] as const) {

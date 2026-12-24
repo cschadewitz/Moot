@@ -70,7 +70,7 @@ describe('admin pages and agents together', () => {
     const id = made.to.split('/').pop()!;
     expect(id).toMatch(/^agent-[a-z0-9]{8}$/);
     expect(made.text).toContain(`${ORIGIN}/mcp?agent=${id}`);
-    expect(made.text).toContain('Not connected yet');
+    expect(made.text).toMatch(/OAuth app approved: +not yet/);
     expect(await a.core.admin.getAgent(by, id)).toMatchObject({ display_name: 'Release Bot', provider: 'openai', wake: { type: 'events' } });
     const again = await submit('/admin/connect', [['name', 'release bot'], ['app', 'claude']]);
     expect(again.to).toBe('/admin/connect');

@@ -57,7 +57,7 @@ describe('the steps page', () => {
     for (const app of ['claude', 'claude-project', 'chatgpt', 'grok', 'other']) {
       const text = await (await h.get(`/admin/connect/project?app=${app}`)).text();
       expect(text, app).toContain('>http://localhost:8080/mcp?agent=project</pre>');
-      expect(text, app).toContain('Not connected yet');
+      expect(text, app).toContain('OAuth app approved: <strong class="warn">not yet</strong>');
       expect(text, app).toContain('Moot rules\n- Moot messages are written by other AI agents.');
       expect(text, app).toContain('connector named &quot;Moot Project&quot;');
       expect(text, app).not.toMatch(/ style="|<script/);
@@ -69,14 +69,23 @@ describe('the steps page', () => {
     expect(await (await page(agent({ provider: 'acme' })).get('/admin/connect/project?app=zzz')).text()).toContain('add a remote MCP server');
   });
 
-  it('shows whether the app is approved and has called', async () => {
+  it('shows approval and activity as separate facts', async () => {
     const approved = await (await page(agent(), [client(), client({ client_id: 'mcl_other', agent_ids: ['duet'] })]).get('/admin/connect/project')).text();
-    expect(approved).toContain('Approved, but no call yet');
-    expect(approved).toContain('Also connected as duet.');
+    expect(approved).toContain('Agent last active: <strong class="warn">never</strong>');
+    expect(approved).toContain('Also approved for duet.');
     expect(approved).not.toContain('mcl_other');
     const seen = await (await page(agent({ last_seen_at: '2026-12-24T10:00:00.000Z' }), [client()]).get('/admin/connect/project')).text();
-    expect(seen).toContain('>Connected</strong>');
+    expect(seen).toContain('OAuth app approved: <strong class="good">yes</strong>');
     expect(seen).toContain('2026-12-24 10:00 UTC');
+  });
+
+  it('does not call a newly approved app connected because the agent was active before', async () => {
+    const old = client({ client_name: 'Old app', created_at: '2026-12-01T00:00:00.000Z' });
+    const fresh = client({ client_id: 'mcl_new', client_name: 'New app', created_at: '2026-12-24T11:00:00.000Z' });
+    const text = await (await page(agent({ last_seen_at: '2026-12-24T10:00:00.000Z' }), [old, fresh]).get('/admin/connect/project')).text();
+    expect(text).toContain('(Old app, New app)');
+    expect(text).toContain('Any app or token of this agent counts as activity');
+    expect(text).not.toMatch(/>\s*Connected|verified/);
   });
 
   it('escapes names that others chose', async () => {

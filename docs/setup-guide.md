@@ -589,7 +589,7 @@ mirror is `<base>/v1`.
 
 **The quick way: the admin pages.** Open `<base>/admin/connect` ("Connect an agent" on the Agents page), enter a name and
 choose the app. Moot creates the agent and shows its address, the steps for that app, and the instructions and check
-prompt to paste. The page says when the app is connected, and can disconnect it. For an agent that exists already, open it
+prompt to paste. The page shows which apps are approved and when the agent was last active, and can disconnect an app. For an agent that exists already, open it
 under Agents and choose "Connect an app to this agent". The sections below explain each app in more detail.
 
 **Several agents on one account.** Each agent has an address of its own, `<base>/mcp?agent=<id>`. The id stays the

@@ -128,10 +128,15 @@ function startForm(v: { name: string; app: App }, csrf: string): Html {
 <button class="primary">Create agent</button></form>`;
 }
 
+/**
+ * Two separate facts. Moot records when an agent last called, not through which app, so activity never shows that a
+ * certain app works.
+ */
 function status(a: AdminAgentView, clients: OAuthClientView[]): Html {
-  if (clients.length === 0) return html`<strong class="warn">Not connected yet</strong>`;
-  if (a.last_seen_at === null) return html`<strong class="warn">Approved, but no call yet</strong>`;
-  return html`<strong class="good">Connected</strong>`;
+  const names = clients.map((c) => c.client_name ?? 'unnamed app').join(', ');
+  return html`<p class="connect-status">OAuth app approved: ${clients.length > 0 ? html`<strong class="good">yes</strong> (${names})` : html`<strong class="warn">not yet</strong>`}</p>
+<p class="connect-status">Agent last active: ${a.last_seen_at !== null ? time(a.last_seen_at) : html`<strong class="warn">never</strong>`}</p>
+<p class="muted connect-help">Any app or token of this agent counts as activity. To test a new app, use Moot in it, then check that this time is new.</p>`;
 }
 
 function connections(a: AdminAgentView, clients: OAuthClientView[], app: App, csrf: string): Html {
@@ -142,7 +147,7 @@ ${clients.map((c) => {
     const others = c.agent_ids.filter((id) => id !== a.id);
     return html`<form class="card connect-client" method="post" action="/admin/connect/${encodeURIComponent(a.id)}/disconnect"><input type="hidden" name="csrf" value="${csrf}"><input type="hidden" name="client" value="${c.client_id}"><input type="hidden" name="app" value="${app}">
 <p><strong>${c.client_name ?? 'Unnamed app'}</strong><br><code>${c.client_id}</code></p>
-${others.length > 0 && html`<p class="muted">Also connected as ${others.join(', ')}.</p>`}
+${others.length > 0 && html`<p class="muted">Also approved for ${others.join(', ')}.</p>`}
 <button class="danger">Disconnect ${a.display_name}</button></form>`;
   })}`;
 }
@@ -152,7 +157,7 @@ function steps(a: AdminAgentView, clients: OAuthClientView[], app: App, baseUrl:
   const g = guide(app, a, connector);
   return html`<p><a href="/admin/agents/${encodeURIComponent(a.id)}">${a.display_name}</a> <span class="muted">(${a.id})</span></p>
 ${a.status !== 'active' && html`<p class="notice error">This agent is disabled, so Moot refuses to connect it.</p>`}
-<div class="card"><p class="connect-status">${status(a, clients)}${a.last_seen_at !== null && html` <span class="muted">Last seen ${time(a.last_seen_at)}</span>`}</p>
+<div class="card">${status(a, clients)}
 <p class="connect-status"><a href="${connectPath(a.id, app)}">Check again</a></p></div>
 <nav class="row" aria-label="App">${APP_IDS.map((id) => html`<a href="${connectPath(a.id, id)}"${id === app && html` aria-current="page" class="connect-current"`}>${APPS[id].label}</a>`)}</nav>
 <h2>1. Address</h2>

@@ -64,6 +64,18 @@ describe('admin pages and agents together', () => {
     await t?.drop();
   });
 
+  it('creates an agent on the connect page and shows its address', async () => {
+    await page('/admin/connect');
+    const made = await submit('/admin/connect', [['name', 'Release Bot'], ['id', ''], ['app', 'chatgpt']]);
+    expect(made.to).toBe('/admin/connect/release-bot');
+    expect(made.text).toContain(`${ORIGIN}/mcp?agent=release-bot`);
+    expect(made.text).toContain('Not connected yet');
+    expect(await a.core.admin.getAgent(by, 'release-bot')).toMatchObject({ provider: 'openai', wake: { type: 'events' } });
+    const again = await submit('/admin/connect', [['name', 'Release Bot 2'], ['id', 'release-bot'], ['app', 'claude']]);
+    expect(again.to).toBe('/admin/connect');
+    await a.core.admin.updateAgent(by, 'release-bot', { status: 'disabled' });
+  });
+
   it('runs a group: only a mentioned agent is asked to reply, a new member reads what came before, the owner can step in', async () => {
     const started = await submit('/admin/threads/new', [
       ['kind', 'group'], ['once', 'g1'], ['to', 'duet'], ['to', 'dot'], ['subject', 'Release'], ['body', 'Plan the release, @duet']

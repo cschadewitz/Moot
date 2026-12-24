@@ -251,6 +251,10 @@ export function registerAdmin(routes: Hono, rt: ApiRuntime): void {
     })
   );
   routes.delete(
+    '/admin/v1/oauth/clients/:id/agents/:agent',
+    handle(async (c, a) => jsonResponse(200, await oauth.disconnectAgent(a, param(c, 'id'), param(c, 'agent'))))
+  );
+  routes.delete(
     '/admin/v1/oauth/clients/:id',
     handle(async (c, a) => {
       await oauth.deleteClient(a, param(c, 'id'));

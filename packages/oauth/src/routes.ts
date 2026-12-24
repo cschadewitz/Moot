@@ -22,7 +22,7 @@ import { consentPage, errorPage, loginPage, pageHeaders, unavailablePage } from 
 import { adminReturnPath, githubAuthorizeUrl, githubCallbackUrl, type PasswordCheck } from './owner.js';
 import { GITHUB_NONCE_COOKIE, readCookie, SESSION_COOKIE, SessionManager } from './session.js';
 import { readCapped } from './ssrf.js';
-import type { ClientRow, OAuthStore } from './store.js';
+import { clientAgents, type ClientRow, type OAuthStore } from './store.js';
 import {
   addSeconds,
   agentAllowedScopes,
@@ -226,17 +226,6 @@ export function createRoutes(d: RouteDeps): Hono {
   const requestedAgentProblem = async (req: AuthzRequest): Promise<Response | null> => {
     const wanted = req.requestedAgent;
     if (wanted === null) return null;
-    if (req.client.agent_id !== null && req.client.agent_id !== wanted) {
-      return htmlResponse(
-        errorPage(
-          'This client acts as another agent',
-          `The address you are connecting is for agent "${wanted}", but this client is already bound to agent "${req.client.agent_id}". ` +
-            'Nothing was changed. Connect again with a separate client registration for this address (in Claude: remove the connector, register a client for this agent as in section 7.6 of the setup guide, and add the connector again with "Use your own OAuth client").'
-        ),
-        409,
-        null
-      );
-    }
     if (!isBindableAgent(await agents.get(wanted))) {
       return htmlResponse(
         errorPage('Agent unavailable', `The address you are connecting is for agent "${wanted}", which does not exist, is disabled or cannot be used with OAuth.`),
@@ -247,11 +236,17 @@ export function createRoutes(d: RouteDeps): Hono {
     return null;
   };
 
+  /** The agent this request can only be for because the client is bound to it. An agent's own address names its agent itself. */
+  const boundAgent = (req: AuthzRequest): string | null =>
+    req.requestedAgent === null || req.requestedAgent === req.client.agent_id ? req.client.agent_id : null;
+
   const renderConsent = async (req: AuthzRequest, session: string, status: number, error: string | null): Promise<Response> => {
     const problem = await requestedAgentProblem(req);
     if (problem) return problem;
-    const boundRow = req.client.agent_id ? await agents.get(req.client.agent_id) : null;
-    const bound = req.client.agent_id ? { id: req.client.agent_id, displayName: boundRow?.displayName ?? req.client.agent_id } : null;
+    const boundId = boundAgent(req);
+    const boundRow = boundId ? await agents.get(boundId) : null;
+    const bound = boundId ? { id: boundId, displayName: boundRow?.displayName ?? boundId } : null;
+    const otherAgents = req.requestedAgent === null ? [] : clientAgents(req.client).filter((id) => id !== req.requestedAgent);
     const choices = bound ? [] : (await agents.list()).filter((a) => isBindableAgent(a) && (req.requestedAgent === null || a.id === req.requestedAgent));
     return htmlResponse(
       consentPage({
@@ -264,6 +259,7 @@ export function createRoutes(d: RouteDeps): Hono {
         boundAgent: bound,
         agents: choices,
         agentFixed: req.requestedAgent !== null,
+        otherAgents: await Promise.all(otherAgents.map(async (id) => ({ id, displayName: (await agents.get(id))?.displayName ?? id }))),
         error
       }),
       status,
@@ -325,7 +321,7 @@ export function createRoutes(d: RouteDeps): Hono {
     }
 
     if (action === 'deny') {
-      await audit({ agentId: req.client.agent_id, action: 'oauth.authorize', target: req.client.id, ok: false, error: 'access_denied', ip });
+      await audit({ agentId: req.requestedAgent ?? req.client.agent_id, action: 'oauth.authorize', target: req.client.id, ok: false, error: 'access_denied', ip });
       return authzErrorRedirect(req, 'access_denied', 'The owner denied the request');
     }
 
@@ -336,19 +332,20 @@ export function createRoutes(d: RouteDeps): Hono {
       return problem;
     }
     const posted = form.get('agent_id') || null;
+    const bound = boundAgent(req);
     let agentId: string;
-    if (req.client.agent_id) {
-      if (posted && posted !== req.client.agent_id) {
+    if (bound) {
+      if (posted && posted !== bound) {
         return htmlResponse(
           errorPage(
             'Agent binding cannot change here',
-            `This client is bound to agent "${req.client.agent_id}". Only an admin can change the binding (moot admin oauth), which revokes the client's tokens.`
+            `This client is bound to agent "${bound}". Only an admin can change the binding (moot admin oauth), which revokes the client's tokens.`
           ),
           400,
           null
         );
       }
-      agentId = req.client.agent_id;
+      agentId = bound;
     } else {
       if (!posted) return renderConsent(req, session, 400, 'Choose the agent this client acts as.');
       agentId = posted;
@@ -359,7 +356,7 @@ export function createRoutes(d: RouteDeps): Hono {
     }
     const agent = await agents.get(agentId);
     if (!isBindableAgent(agent)) {
-      if (req.client.agent_id) {
+      if (bound) {
         return htmlResponse(
           errorPage('Agent unavailable', `The agent "${agentId}" this client is bound to is disabled or cannot be used with OAuth.`),
           403,
@@ -373,7 +370,7 @@ export function createRoutes(d: RouteDeps): Hono {
       await audit({ agentId: agent.id, action: 'oauth.authorize', target: req.client.id, ok: false, error: 'invalid_scope', ip });
       return authzErrorRedirect(req, 'invalid_scope', 'None of the requested scopes are available to this agent');
     }
-    if (!(await store.bindOnApprove(req.client.id, agent.id, now))) {
+    if (!(await store.bindOnApprove(req.client.id, agent.id, now, req.requestedAgent !== null && bound === null))) {
       return htmlResponse(errorPage('Agent binding changed', 'This client was bound to a different agent meanwhile. Start again from the app.'), 409, null);
     }
     const code = generateToken(TOKEN_PREFIX.code);
@@ -548,9 +545,9 @@ export function createRoutes(d: RouteDeps): Hono {
       // One transaction: the code row is locked, so two redemptions of the same code are serialized, and the code
       // is marked used in the same commit that writes the tokens.
       const outcome = await store.raw.transaction(async (tx): Promise<TokenOutcome> => {
-        const bound = await store.lockClientBinding(tx, client.id);
+        const allowed = await store.lockClientAgents(tx, client.id);
         const row = await store.getCodeForUpdate(tx, codeHash);
-        if (bound === undefined || !row || row.client_id !== client.id) return fail('invalid_grant', 'Invalid authorization code');
+        if (allowed === undefined || !row || row.client_id !== client.id) return fail('invalid_grant', 'Invalid authorization code');
         // Proof of possession comes first: a request without the right redirect_uri and code_verifier changes
         // nothing, so it can neither use up an unused code nor revoke the grant of a used one.
         if (row.redirect_uri_explicit ? givenRedirect !== row.redirect_uri : givenRedirect !== null && givenRedirect !== row.redirect_uri) {
@@ -567,7 +564,7 @@ export function createRoutes(d: RouteDeps): Hono {
         if (new Date(row.expires_at).getTime() <= now.getTime()) return fail('invalid_grant', 'Authorization code expired');
         const family = await store.lockFamily(tx, row.family_id);
         if (!family || family.revoked_at) return fail('invalid_grant', 'The authorization was revoked');
-        if (bound !== row.agent_id) return fail('invalid_grant', 'The client binding changed');
+        if (!allowed.includes(row.agent_id)) return fail('invalid_grant', 'The client may no longer act as this agent');
         const agent = await store.getIssuingAgent(tx, row.agent_id);
         if (!agent || agent.status !== 'active') return fail('invalid_grant', 'The agent is not available');
         const accessScopes = intersectScopes(row.scopes, agentAllowedScopes(agent));
@@ -611,8 +608,8 @@ export function createRoutes(d: RouteDeps): Hono {
 
     // One transaction holding the family row: rotation, reuse detection and revocation of this grant are serialized.
     const outcome = await store.raw.transaction(async (tx): Promise<TokenOutcome> => {
-      const bound = await store.lockClientBinding(tx, client.id);
-      if (bound === undefined) return fail('invalid_grant', 'Invalid refresh token');
+      const allowed = await store.lockClientAgents(tx, client.id);
+      if (allowed === undefined) return fail('invalid_grant', 'Invalid refresh token');
       const family = await store.lockFamily(tx, peek.family_id);
       const row = await store.getToken(refreshHash, tx); // read again under the lock
       if (!family || !row) return fail('invalid_grant', 'Invalid refresh token');
@@ -622,7 +619,7 @@ export function createRoutes(d: RouteDeps): Hono {
         return { kind: 'replay', agentId: row.agent_id, revoked };
       }
       if (new Date(row.expires_at).getTime() <= now.getTime()) return fail('invalid_grant', 'Refresh token expired');
-      if (bound !== row.agent_id) return fail('invalid_grant', 'The client binding changed');
+      if (!allowed.includes(row.agent_id)) return fail('invalid_grant', 'The client may no longer act as this agent');
       const agent = await store.getIssuingAgent(tx, row.agent_id);
       if (!agent || agent.status !== 'active') return fail('invalid_grant', 'The agent is not available');
 

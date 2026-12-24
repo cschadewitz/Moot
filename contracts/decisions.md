@@ -71,6 +71,7 @@ second).
 | 28 | MCP only; ids and fields stay A2A-friendly |
 | 29 | Spike checklist is part of the setup guide |
 | 30 | A Claude project's coordinator can take part as its own agent, on scheduled checks (setup guide 7.6). Projects have no supported way in from outside, so there is no wake |
+| 31 | One OAuth client can act as several agents, one per approved address (`/mcp?agent=<id>`), because Claude presents one client for all connectors of an account. Every grant still belongs to one agent ([auth.md](auth.md)) |
 
 ## Other choices
 

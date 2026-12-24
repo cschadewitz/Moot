@@ -223,7 +223,7 @@ describe('admin tokens', () => {
 });
 
 describe('admin oauth', () => {
-  const client = { client_id: 'mcl_1', client_name: 'ChatGPT', redirect_uris: ['https://chatgpt.com/cb'], registration: 'dcr', agent_id: 'dot', created_at: '2026-12-01T00:00:00.000Z', last_used_at: null };
+  const client = { client_id: 'mcl_1', client_name: 'ChatGPT', redirect_uris: ['https://chatgpt.com/cb'], registration: 'dcr', agent_id: 'dot', agent_ids: ['dot', 'grok'], created_at: '2026-12-01T00:00:00.000Z', last_used_at: null };
 
   it('list, bind, unbind and delete', async () => {
     s.on('GET', '/admin/v1/oauth/clients', { body: { clients: [client] } });
@@ -231,11 +231,14 @@ describe('admin oauth', () => {
     s.on('DELETE', '/admin/v1/oauth/clients/mcl_1', { status: 204 });
 
     const list = await run(['admin', 'oauth', 'list'], { env });
-    expect(list.stdout).toMatch(/mcl_1\s+dot\s+dcr/);
+    expect(list.stdout).toMatch(/mcl_1\s+dot,grok\s+dcr/);
     await run(['admin', 'oauth', 'bind', 'mcl_1', 'dot'], { env });
     expect(last().body).toEqual({ agent_id: 'dot' });
     await run(['admin', 'oauth', 'unbind', 'mcl_1'], { env });
     expect(last().body).toEqual({ agent_id: null });
+    s.on('DELETE', '/admin/v1/oauth/clients/mcl_1/agents/grok', { body: { ...client, agent_ids: ['dot'] } });
+    const disconnect = await run(['admin', 'oauth', 'disconnect', 'mcl_1', 'grok'], { env });
+    expect(disconnect.stdout).toMatch(/agents:?\s+dot\n/);
     const del = await run(['admin', 'oauth', 'delete', 'mcl_1'], { env });
     expect(del.code).toBe(0);
     expect(del.stdout).toBe('Deleted OAuth client mcl_1\n');
@@ -245,6 +248,7 @@ describe('admin oauth', () => {
       'GET /admin/v1/oauth/clients',
       'PUT /admin/v1/oauth/clients/mcl_1/agent',
       'PUT /admin/v1/oauth/clients/mcl_1/agent',
+      'DELETE /admin/v1/oauth/clients/mcl_1/agents/grok',
       'DELETE /admin/v1/oauth/clients/mcl_1',
       'DELETE /admin/v1/oauth/clients/mcl_1'
     ]);

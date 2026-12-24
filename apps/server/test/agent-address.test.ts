@@ -41,18 +41,19 @@ describe("an agent's own MCP address", () => {
     return ((await (await a.app.request(metadata)).json()) as { resource: string }).resource;
   };
 
-  it('a client that follows discovery is approved for that agent and works there only', async () => {
-    const address = `${ORIGIN}/mcp?agent=project`;
-    expect(await discover(`${ORIGIN}/mcp`)).toBe(`${ORIGIN}/mcp`);
-    const resource = await discover(address);
-    expect(resource).toBe(address);
-
+  const register = async (): Promise<string> => {
     const reg = await a.app.request(`${ORIGIN}/oauth/register`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ client_name: 'Test', redirect_uris: [REDIRECT] })
     });
-    const { client_id } = (await reg.json()) as { client_id: string };
+    return ((await reg.json()) as { client_id: string }).client_id;
+  };
+  /** Discovery, sign-in, approval and the token, as a client does them for one address. */
+  const connect = async (client_id: string, agent: string, other: string): Promise<string> => {
+    const address = `${ORIGIN}/mcp?agent=${agent}`;
+    const resource = await discover(address);
+    expect(resource).toBe(address);
     const verifier = randomBytes(32).toString('base64url');
     const params = {
       response_type: 'code',
@@ -67,18 +68,35 @@ describe("an agent's own MCP address", () => {
     const page = await (await a.app.request(`${ORIGIN}${signedIn.headers.get('location')}`, { headers: { cookie } })).text();
     const csrf = /name="csrf" value="([^"]+)"/.exec(page)![1]!;
 
-    expect((await post('/oauth/authorize', { ...params, action: 'approve', csrf, agent_id: 'duet' }, cookie)).status).toBe(400);
-    const ok = await post('/oauth/authorize', { ...params, action: 'approve', csrf, agent_id: 'project' }, cookie);
+    expect((await post('/oauth/authorize', { ...params, action: 'approve', csrf, agent_id: other }, cookie)).status).toBe(400);
+    const ok = await post('/oauth/authorize', { ...params, action: 'approve', csrf, agent_id: agent }, cookie);
     expect(ok.status).toBe(302);
     const code = new URL(ok.headers.get('location')!).searchParams.get('code')!;
     const tokens = await post('/oauth/token', { grant_type: 'authorization_code', code, redirect_uri: REDIRECT, client_id, code_verifier: verifier, resource });
     expect(tokens.status).toBe(200);
-    const { access_token } = (await tokens.json()) as { access_token: string };
-
-    const init = await initialize(address, access_token);
+    return ((await tokens.json()) as { access_token: string }).access_token;
+  };
+  const serverName = async (address: string, token: string): Promise<string> => {
+    const init = await initialize(address, token);
     expect(init.status).toBe(200);
-    expect(((await init.json()) as { result: { serverInfo: { name: string } } }).result.serverInfo.name).toBe('moot-project');
-    expect((await initialize(`${ORIGIN}/mcp?agent=duet`, access_token)).status).toBe(403);
-    expect((await initialize(`${ORIGIN}/mcp`, access_token)).status).toBe(200);
+    return ((await init.json()) as { result: { serverInfo: { name: string } } }).result.serverInfo.name;
+  };
+
+  it('a client that follows discovery is approved for that agent and works there only', async () => {
+    expect(await discover(`${ORIGIN}/mcp`)).toBe(`${ORIGIN}/mcp`);
+    const token = await connect(await register(), 'project', 'duet');
+    expect(await serverName(`${ORIGIN}/mcp?agent=project`, token)).toBe('moot-project');
+    expect((await initialize(`${ORIGIN}/mcp?agent=duet`, token)).status).toBe(403);
+    expect((await initialize(`${ORIGIN}/mcp`, token)).status).toBe(200);
+  });
+
+  it('one client connects as two agents, each at its own address', async () => {
+    const client = await register();
+    const project = await connect(client, 'project', 'duet');
+    const duet = await connect(client, 'duet', 'project');
+    expect(await serverName(`${ORIGIN}/mcp?agent=project`, project)).toBe('moot-project');
+    expect(await serverName(`${ORIGIN}/mcp?agent=duet`, duet)).toBe('moot-duet');
+    expect((await initialize(`${ORIGIN}/mcp?agent=duet`, project)).status).toBe(403);
+    expect((await initialize(`${ORIGIN}/mcp?agent=project`, duet)).status).toBe(403);
   });
 });

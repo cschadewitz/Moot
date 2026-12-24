@@ -70,6 +70,7 @@ export function buildApp(deps: { db: Db; config: MootConfig; logger: Logger; fet
     logger: logger.child({ component: 'admin-ui' }),
     owner: oauth.owner,
     core: core.admin,
+    oauth: oauth.clients,
     settings: core.settings,
     stats: core.stats,
     health: core.health

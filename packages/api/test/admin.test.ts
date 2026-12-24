@@ -301,6 +301,9 @@ describe('admin routes', () => {
     expect(unbind.json.agent_id).toBeNull();
     expect(h.oauth.last().args).toEqual(['mcl_1', null]);
     expect((await admin(h, 'PUT', '/admin/v1/oauth/clients/mcl_1/agent', {})).status).toBe(400);
+    const disconnect = await admin(h, 'DELETE', '/admin/v1/oauth/clients/mcl_1/agents/dot');
+    expect(disconnect.status).toBe(200);
+    expect(h.oauth.last()).toMatchObject({ method: 'disconnectAgent', args: ['mcl_1', 'dot'] });
     const del = await admin(h, 'DELETE', '/admin/v1/oauth/clients/mcl_1');
     expect(del.status).toBe(204);
     expect(del.json).toBeNull();

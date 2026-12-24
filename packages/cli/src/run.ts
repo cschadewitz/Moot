@@ -525,7 +525,7 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
     const r = await admin(g).listOAuthClients();
     print(g, r, () => fmt.formatOAuthClients(r.clients));
   });
-  sub(oauthCmd, 'bind', 'Bind a client to an agent (revokes the client\'s tokens if the binding changes)', ADMIN)
+  sub(oauthCmd, 'bind', 'Set the agent of the plain /mcp address (revokes the previous agent\'s tokens)', ADMIN)
     .argument('<client>', 'client id')
     .argument('<agent>', 'agent id')
     .action(async (client: string, agent: string, _o, cmd: Command) => {
@@ -533,11 +533,19 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
       const r = await admin(g).bindOAuthClient(client, agent);
       print(g, r, () => fmt.formatOAuthClient(r));
     });
-  sub(oauthCmd, 'unbind', 'Remove a client\'s agent binding (revokes its tokens)', ADMIN)
+  sub(oauthCmd, 'unbind', 'Take every agent away from a client (revokes all its tokens)', ADMIN)
     .argument('<client>', 'client id')
     .action(async (client: string, _o, cmd: Command) => {
       const g = globals(cmd);
       const r = await admin(g).bindOAuthClient(client, null);
+      print(g, r, () => fmt.formatOAuthClient(r));
+    });
+  sub(oauthCmd, 'disconnect', 'Take one agent away from a client (revokes that agent\'s tokens, the others keep working)', ADMIN)
+    .argument('<client>', 'client id')
+    .argument('<agent>', 'agent id')
+    .action(async (client: string, agent: string, _o, cmd: Command) => {
+      const g = globals(cmd);
+      const r = await admin(g).disconnectOAuthClient(client, agent);
       print(g, r, () => fmt.formatOAuthClient(r));
     });
   sub(oauthCmd, 'delete', 'Delete a client and revoke all its tokens', ADMIN)

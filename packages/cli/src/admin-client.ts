@@ -182,6 +182,11 @@ export class MootAdminClient {
     return this.#http.request('PUT', `/admin/v1/oauth/clients/${seg(clientId)}/agent`, { body: { agent_id: agentId } });
   }
 
+  /** Take one agent away from a client; its other agents keep working. */
+  disconnectOAuthClient(clientId: string, agentId: string): Promise<OAuthClientView> {
+    return this.#http.request('DELETE', `/admin/v1/oauth/clients/${seg(clientId)}/agents/${seg(agentId)}`);
+  }
+
   async deleteOAuthClient(clientId: string): Promise<void> {
     await this.#http.request('DELETE', `/admin/v1/oauth/clients/${seg(clientId)}`);
   }

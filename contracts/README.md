@@ -54,7 +54,7 @@ const api = createApi({
   verifiers: [core.staticTokens, oauth.tokens],
   admin: { core: core.admin, oauth: oauth.clients, ingest: ingest.sources, settings: core.settings, stats: core.stats, health: core.health }
 });
-const adminUi = createAdminUi({ config, logger, owner: oauth.owner, core: core.admin, settings: core.settings, stats: core.stats, health: core.health }); // @moot/admin-ui
+const adminUi = createAdminUi({ config, logger, owner: oauth.owner, core: core.admin, oauth: oauth.clients, settings: core.settings, stats: core.stats, health: core.health }); // @moot/admin-ui
 app.route('/', oauth.routes);   // /.well-known/oauth-*, /oauth/*
 app.route('/', api.routes);     // /mcp, /v1/*, /admin/v1/*
 app.route('/', adminUi.routes); // /admin, /admin/*
@@ -159,7 +159,7 @@ Every component records its own actions through `AuditLog.record`. Action names:
 |---|---|
 | core | `agents.list`, `messages.post`, `messages.read`, `messages.wait`, `messages.ack`, `threads.list`, `threads.members`, `thread.closed`, `auth.static_ok` (not recorded per call; last_used only), `auth.revoked_token`, `notify.owner` |
 | api | `auth.failed` (no agent; target = token prefix shape only, e.g. `moot_sk_`), `auth.insufficient_scope` |
-| admin (core/oauth/ingest) | `admin.<object>.<verb>`, e.g. `admin.agent.create`, `admin.credential.revoke`, `admin.oauth_client.bind`, `admin.ingest_source.create`, `admin.purge` |
+| admin (core/oauth/ingest) | `admin.<object>.<verb>`, e.g. `admin.agent.create`, `admin.credential.revoke`, `admin.oauth_client.bind`, `admin.oauth_client.disconnect`, `admin.ingest_source.create`, `admin.purge` |
 | oauth | `oauth.register`, `oauth.authorize`, `oauth.owner_login`, `oauth.token`, `oauth.refresh`, `oauth.refresh_reuse`, `oauth.revoke` |
 | delivery | `events.subscribe`, `events.unsubscribe`, `events.verify`, `wake.sent`, `wake.failed`, `wake.dead`, `wake.skipped`, `wake.fire` (target = Claude session URL) |
 | ingest | `ingest.accepted`, `ingest.rejected` (error = reason) |

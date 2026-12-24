@@ -10,6 +10,7 @@ import {
   type HealthService,
   type Logger,
   type MootConfig,
+  type OAuthClientAdmin,
   type OwnerAuth,
   type OwnerSession,
   type SettingsService,
@@ -24,6 +25,7 @@ export interface AdminUiDeps {
   logger: Logger;
   owner: OwnerAuth;
   core: CoreAdmin;
+  oauth: OAuthClientAdmin;
   settings: SettingsService;
   stats: StatsService;
   health: HealthService;

@@ -25,8 +25,8 @@ export function createOAuthTokenVerifier(deps: { store: OAuthStore; agents: Agen
       // Revoked token, or revoked grant (the family is the source of truth for the whole grant).
       if (row.revoked_at || row.family_revoked_at) return null;
       if (new Date(row.expires_at).getTime() <= now.getTime()) return null;
-      // Binding changed or removed since the token was issued.
-      if (row.bound_agent_id !== row.agent_id) return null;
+      // The client was cut off from this agent since the token was issued.
+      if (!row.agent_allowed) return null;
       const agent = await agents.get(row.agent_id);
       if (!agent || agent.status !== 'active') return null;
 

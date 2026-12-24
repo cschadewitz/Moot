@@ -214,6 +214,7 @@ returns 404. Wrong token → 401 (counts toward the per-IP failure limiter). JSO
 | `POST /admin/v1/purge` | `core.purge` | 200 `PurgeResult` |
 | `GET /admin/v1/oauth/clients` | `oauth.listClients` | 200 `{ clients: OAuthClientView[] }` |
 | `PUT /admin/v1/oauth/clients/:id/agent` `{agent_id: string|null}` | `oauth.bindClient` | 200 |
+| `DELETE /admin/v1/oauth/clients/:id/agents/:agent` | `oauth.disconnectAgent` | 200 `OAuthClientView` |
 | `DELETE /admin/v1/oauth/clients/:id` | `oauth.deleteClient` | 204 |
 | `GET /admin/v1/ingest-sources` | `ingest.list` | 200 `{ sources: IngestSourceView[] }` |
 | `POST /admin/v1/ingest-sources` | `ingest.create(CreateIngestSourceInput)` | 201 (includes `secret` once if generated) |

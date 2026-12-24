@@ -36,7 +36,7 @@ Each component may add migrations for **its own private tables** only, in its ra
 | Range | Component | Migration | Private tables (and indexes on shared tables) |
 |---|---|---|---|
 | `0100-0199` | core | `0100_core_maintenance.sql` | `core_maintenance` (last run of the daily purge, shared by dispatcher replicas); indexes `deliveries_pending_alert_idx`, `messages_body_created_idx` |
-| `0200-0299` | oauth | `0200_oauth_init.sql`, `0201_oauth_token_families.sql` | `oauth_clients`, `oauth_token_families` (one row per grant; its `revoked_at` governs every code and token of the grant), `oauth_codes`, `oauth_tokens`, `oauth_throttle_events` (DCR and CIMD-fetch rate limits, owner sign-in failures), `oauth_lockouts`. Owner sessions are signed cookies, not stored |
+| `0200-0299` | oauth | `0200_oauth_init.sql`, `0201_oauth_token_families.sql`, `0202_oauth_client_agents.sql` | `oauth_clients`, `oauth_client_agents` (agents a client was approved for at their own address), `oauth_token_families` (one row per grant; its `revoked_at` governs every code and token of the grant), `oauth_codes`, `oauth_tokens`, `oauth_throttle_events` (DCR and CIMD-fetch rate limits, owner sign-in failures), `oauth_lockouts`. Owner sessions are signed cookies, not stored |
 | `0300-0399` | delivery | `0300_delivery_events_wake.sql` | `event_subscriptions`, `event_verifications` (24 h callback verification cache), `wake_state` (per-agent debounce, UTC-day counter, backoff, dispatcher lease) |
 | `0400-0499` | ingest | `0400_ingest_tables.sql` | `ingest_sources`, `ingest_seen` (provider delivery-id de-duplication, 7 days) |
 

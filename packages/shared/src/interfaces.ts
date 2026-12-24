@@ -402,16 +402,23 @@ export interface OAuthClientView {
   client_name: string | null;
   redirect_uris: string[];
   registration: 'dcr' | 'cimd' | 'static';
-  /** Agent identity every token for this client maps to. null until the owner binds it on the authorize page. */
+  /** The agent of the plain /mcp address. null until the owner binds it on the authorize page. */
   agent_id: string | null;
+  /** Every agent the client may act as: agent_id, and those approved through their own address. */
+  agent_ids: string[];
   created_at: string;
   last_used_at: string | null;
 }
 
 export interface OAuthClientAdmin {
   listClients(ctx: AdminContext): Promise<OAuthClientView[]>;
-  /** Bind (or unbind with null) a client to an agent. Changing the binding revokes the client's tokens. */
+  /**
+   * Set the agent of the plain address, which revokes the previous agent's tokens unless it was also approved through its
+   * own address. null takes every agent away and revokes all tokens.
+   */
   bindClient(ctx: AdminContext, clientId: string, agentId: string | null): Promise<OAuthClientView>;
+  /** Take one agent away from a client and revoke that agent's tokens; the client's other agents keep working. */
+  disconnectAgent(ctx: AdminContext, clientId: string, agentId: string): Promise<OAuthClientView>;
   /** Delete a client and revoke all its tokens. */
   deleteClient(ctx: AdminContext, clientId: string): Promise<void>;
 }

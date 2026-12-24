@@ -1,0 +1,85 @@
+/**
+ * Moot's own signing key (contracts/identity.md). It lives in the database, sealed with MOOT_ENCRYPTION_KEY, and is
+ * made on first use, so a deployment needs no new secret.
+ */
+import {
+  checkStandardClaims,
+  createSecretBox,
+  decodeJws,
+  generateSigningKey,
+  keyThumbprint,
+  publishedJwk,
+  signJws,
+  verifyJws,
+  type Db,
+  type JwkSet,
+  type MootConfig,
+  type PrivateJwk,
+  type ProofType,
+  type PublicJwk,
+  type Queryable,
+  type SecretBox,
+  type SigningService,
+  type VerifyResult
+} from '@moot/shared';
+
+const jwk = (x: string): PublicJwk => ({ kty: 'OKP', crv: 'Ed25519', x });
+
+/** Makes a key and stores it as the active one, unless there is one already. */
+export async function insertActiveKey(q: Queryable, box: SecretBox): Promise<void> {
+  const key = await generateSigningKey();
+  await q.query(
+    `INSERT INTO signing_keys (kid, public_key, private_key_ciphertext) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`,
+    [keyThumbprint(key), key.x, box.encrypt(key.d)]
+  );
+}
+
+export function createSigning(db: Db, config: MootConfig): SigningService {
+  const box = createSecretBox(config.encryptionKey);
+
+  async function activeKey(q: Queryable): Promise<PrivateJwk> {
+    const find = () => q.query<{ public_key: string; private_key_ciphertext: string }>(`SELECT public_key, private_key_ciphertext FROM signing_keys WHERE status = 'active'`);
+    let row = (await find()).rows[0];
+    if (!row) {
+      await insertActiveKey(q, box);
+      row = (await find()).rows[0]!;
+    }
+    let d: string;
+    try {
+      d = box.decrypt(row.private_key_ciphertext);
+    } catch {
+      throw new Error('The signing key could not be decrypted (MOOT_ENCRYPTION_KEY changed?). Rotate the signing key to make a new one.');
+    }
+    return { ...jwk(row.public_key), d };
+  }
+
+  return {
+    async sign(typ, claims, q = db) {
+      const key = await activeKey(q);
+      return { token: await signJws(typ, { iss: config.publicBaseUrl, ...claims }, key), kid: keyThumbprint(key) };
+    },
+
+    async verify(typ: ProofType, token: unknown, now: Date = new Date()): Promise<VerifyResult> {
+      const d = decodeJws(token);
+      if (!d) return { ok: false, reason: 'malformed' };
+      if (d.header.typ !== typ) return { ok: false, reason: 'wrong_type' };
+      const r = await db.query<{ public_key: string; status: string }>('SELECT public_key, status FROM signing_keys WHERE kid = $1', [d.header.kid]);
+      const key = r.rows[0];
+      if (!key) return { ok: false, reason: 'unknown_key' };
+      if (key.status === 'revoked') return { ok: false, reason: 'revoked_key' };
+      if (!(await verifyJws(token as string, typ, jwk(key.public_key)))) return { ok: false, reason: 'bad_signature' };
+      const reason = checkStandardClaims(d.claims, config.publicBaseUrl, now);
+      return reason ? { ok: false, reason } : { ok: true, kid: d.header.kid, claims: d.claims };
+    },
+
+    async jwks(): Promise<JwkSet> {
+      const find = () => db.query<{ public_key: string }>(`SELECT public_key FROM signing_keys WHERE status <> 'revoked' ORDER BY created_at DESC, kid`);
+      let r = await find();
+      if (r.rows.length === 0) {
+        await insertActiveKey(db, box);
+        r = await find();
+      }
+      return { keys: r.rows.map((k) => publishedJwk(jwk(k.public_key))) };
+    }
+  };
+}

@@ -1,4 +1,4 @@
-import type { AgentDirectory, AuditLog, CoreAdmin, Db, HealthService, Logger, Maintenance, MessageService, MootConfig, Notifier, SettingsService, StatsService, TokenVerifier } from '@moot/shared';
+import type { AgentDirectory, AuditLog, CoreAdmin, Db, HealthService, Logger, Maintenance, MessageService, MootConfig, Notifier, SettingsService, SigningService, StatsService, TokenVerifier } from '@moot/shared';
 import { createCoreAdmin } from './admin.js';
 import { createAgentDirectory } from './agents.js';
 import { createAuditLog } from './audit.js';
@@ -7,6 +7,7 @@ import { createMaintenance } from './maintenance.js';
 import { createMessageService } from './messages.js';
 import { createNotifier } from './notifier.js';
 import { createSettings } from './settings.js';
+import { createSigning } from './signing.js';
 import { createStats } from './stats.js';
 import { createStaticTokenVerifier } from './tokens.js';
 
@@ -27,12 +28,15 @@ export interface Core {
   settings: SettingsService;
   stats: StatsService;
   health: HealthService;
+  /** Statements signed with Moot's own key. */
+  signing: SigningService;
 }
 
 /** Core mailbox: agents, credentials, threads, messages, limits, audit, owner alerts, retention. */
 export function createCore(deps: CoreDeps): Core {
   const { db, config, logger } = deps;
   const audit = createAuditLog(db, config, logger);
+  const signing = createSigning(db, config);
   const settings = createSettings(db, config, audit);
   const notifier = createNotifier(db, config, logger, audit, settings);
   const agents = createAgentDirectory(db, config, logger);
@@ -42,7 +46,7 @@ export function createCore(deps: CoreDeps): Core {
   const admin = createCoreAdmin(db, config, audit, maintenance, messages, settings);
   const stats = createStats(db);
   const health = createHealth(db, settings);
-  return { audit, notifier, agents, messages, staticTokens, admin, maintenance, settings, stats, health };
+  return { audit, notifier, agents, messages, staticTokens, admin, maintenance, settings, stats, health, signing };
 }
 
 export type { AdminAgentViewWithSecret } from './admin.js';

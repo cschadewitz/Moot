@@ -4,6 +4,7 @@
  */
 import type { MootSettings, SettingKey, SettingsChange, SettingView } from './settings.js';
 import type { Queryable } from './db.js';
+import type { JwkSet, ProofType } from './proofs.js';
 import type {
   AckInput,
   AckResult,
@@ -62,6 +63,27 @@ export interface AgentDirectory {
   getWakeSecret(id: string): Promise<string | null>;
   /** Record that the agent authenticated (agents.last_seen_at). Throttled by the implementation to once a minute. */
   touchLastSeen(agentId: string, at?: Date): Promise<void>;
+}
+
+export type VerifyFailure =
+  | 'malformed'
+  | 'wrong_type'
+  | 'unknown_key'
+  | 'revoked_key'
+  | 'bad_signature'
+  | 'wrong_issuer'
+  | 'not_yet_valid'
+  | 'expired';
+export type VerifyResult = { ok: true; kid: string; claims: Record<string, unknown> } | { ok: false; reason: VerifyFailure };
+
+/** Statements signed with Moot's own key (implemented by @moot/core; contracts/identity.md). */
+export interface SigningService {
+  /** Adds `iss`. The caller gives `iat` (seconds), and `exp` when the statement ends. */
+  sign(typ: ProofType, claims: Record<string, unknown> & { iat: number }, q?: Queryable): Promise<{ token: string; kid: string }>;
+  /** Checks the type, signature, key, issuer and times. Never throws because of what the token holds. */
+  verify(typ: ProofType, token: unknown, now?: Date): Promise<VerifyResult>;
+  /** The public keys to publish: every key except revoked ones. */
+  jwks(): Promise<JwkSet>;
 }
 
 /** Resolves a bearer token to a principal. Implemented by core (static moot_sk_) and oauth (moot_at_). */

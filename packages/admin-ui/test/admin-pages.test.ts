@@ -7,7 +7,7 @@ const TS = '2026-03-04T05:06:07.000Z';
 
 function agent(over: Partial<AdminAgentView> = {}): AdminAgentView {
   return {
-    id: 'helper', display_name: 'Helper', provider: 'example', kind: 'agent', description: null, can_write: true, can_broadcast: true,
+    id: 'helper', display_name: 'Helper', provider: 'example', kind: 'agent', description: null, owner_id: null, can_write: true, can_broadcast: true,
     status: 'active', paused_at: null,
     wake: { type: 'webhook', url: 'https://wake.example/hook?key=hidden', has_secret: true, secret_ref: null, debounce_s: 5400, daily_cap: null, skip_intents: ['info'] },
     limits: { posts_per_hour: 20, max_body_bytes: 16384, max_recipients: 10 },
@@ -68,6 +68,25 @@ describe('display helpers', () => {
 });
 
 describe('agents', () => {
+  it('shows who owns an agent, and changes it', async () => {
+    const casey = agent({ id: 'casey', display_name: '<i>Casey</i>', kind: 'human' });
+    const left = agent({ id: 'left', display_name: 'Left', kind: 'human', status: 'disabled' });
+    const { page, post, calls } = setup({
+      agents: [casey, left, agent({ owner_id: 'casey' }), agent({ id: 'orphan', display_name: 'Orphan' }), agent({ id: 'theirs', display_name: 'Theirs', owner_id: 'left' })]
+    });
+    const list = await page('/admin/agents');
+    expect(list).toContain('<td>&lt;i&gt;Casey&lt;/i&gt; <span class="muted">(casey)</span></td>');
+    expect(list).toContain('<strong class="warn">Not set</strong>');
+    expect(await page('/admin/agents/helper')).toContain('<option value="casey" selected>&lt;i&gt;Casey&lt;/i&gt; (casey)</option></select>');
+    // A disabled owner stays shown, but cannot be chosen for another agent.
+    expect(await page('/admin/agents/theirs')).toContain('<option value="left" selected>Left (left), disabled</option>');
+    expect(await page('/admin/agents/orphan')).not.toContain('value="left"');
+    expect(await page('/admin/agents/casey')).not.toContain('name="owner"');
+    await post('/admin/agents/orphan/owner', { owner: 'casey' });
+    await post('/admin/agents/orphan/owner', { owner: '' });
+    expect(calls.map((c) => c[3])).toEqual([{ owner_id: 'casey' }, { owner_id: null }]);
+  });
+
   it('lists every agent, escaped, with pause and last seen', async () => {
     const { page } = setup({
       agents: [agent({ display_name: '<b>Helper</b>', paused_at: TS }), agent({ id: 'other', display_name: 'Other', status: 'disabled', last_seen_at: TS }), agent({ id: 'moot', display_name: 'Moot', kind: 'service' })]

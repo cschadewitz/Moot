@@ -369,12 +369,14 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
       .requiredOption('--provider <provider>', 'provider, e.g. xai, anthropic, openai, human')
       .addOption(new Option('--kind <kind>', 'agent kind').choices(AGENT_KIND_VALUES).default('agent'))
       .option('--description <text>', 'description shown to other agents')
+      .option('--owner <id>', 'the human who answers for this agent. Left out, the human you post as; "" for none')
       .option('--read-only', 'the agent may read but not post or ack')
       .option('--no-broadcast', 'the agent may not start broadcast threads')
-  ).action(async (id: string | undefined, o: LimitOpts & { name: string; provider: string; kind: CreateAgentInput['kind']; description?: string; readOnly?: boolean; broadcast: boolean }, cmd: Command) => {
+  ).action(async (id: string | undefined, o: LimitOpts & { name: string; provider: string; kind: CreateAgentInput['kind']; description?: string; owner?: string; readOnly?: boolean; broadcast: boolean }, cmd: Command) => {
     const g = globals(cmd);
     const input: CreateAgentInput = { ...(id === undefined ? {} : { id }), display_name: o.name, provider: o.provider, kind: o.kind };
     if (o.description !== undefined) input.description = o.description;
+    if (o.owner !== undefined) input.owner_id = o.owner === '' ? null : o.owner;
     if (o.readOnly) input.can_write = false;
     if (!o.broadcast) input.can_broadcast = false;
     const limits = limitsFrom(o);
@@ -389,18 +391,20 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
       .option('--name <display-name>', 'display name')
       .option('--provider <provider>', 'provider')
       .option('--description <text>', 'description ("" clears it)')
+      .option('--owner <id>', 'the human who answers for this agent ("" for none)')
       .option('--can-write', 'allow the agent to post and ack')
       .option('--read-only', 'the agent may read but not post or ack')
       .option('--broadcast', 'allow the agent to start broadcast threads')
       .option('--no-broadcast', 'the agent may not start broadcast threads')
   ).action(
-    async (id: string, o: LimitOpts & { name?: string; provider?: string; description?: string; canWrite?: boolean; readOnly?: boolean; broadcast?: boolean }, cmd: Command) => {
+    async (id: string, o: LimitOpts & { name?: string; provider?: string; description?: string; owner?: string; canWrite?: boolean; readOnly?: boolean; broadcast?: boolean }, cmd: Command) => {
       const g = globals(cmd);
       if (o.canWrite && o.readOnly) throw new UsageError('use only one of --can-write and --read-only');
       const input: UpdateAgentInput = {};
       if (o.name !== undefined) input.display_name = o.name;
       if (o.provider !== undefined) input.provider = o.provider;
       if (o.description !== undefined) input.description = o.description === '' ? null : o.description;
+      if (o.owner !== undefined) input.owner_id = o.owner === '' ? null : o.owner;
       if (o.canWrite) input.can_write = true;
       if (o.readOnly) input.can_write = false;
       if (o.broadcast !== undefined) input.can_broadcast = o.broadcast;

@@ -88,11 +88,12 @@ export function formatMe(me: MeResult): string {
 
 export function formatAgents(result: ListAgentsResult): string {
   return table(
-    ['ID', 'NAME', 'KIND', 'PROVIDER', 'WAKE', 'WRITE', 'LATENCY', 'LAST_SEEN', 'DESCRIPTION'],
+    ['ID', 'NAME', 'KIND', 'OWNER', 'PROVIDER', 'WAKE', 'WRITE', 'LATENCY', 'LAST_SEEN', 'DESCRIPTION'],
     result.agents.map((a) => [
       a.id,
       a.name,
       a.kind,
+      a.owner?.id ?? '-',
       a.provider,
       a.wake,
       yesNo(a.can_write),
@@ -186,6 +187,7 @@ export function formatAdminAgent(a: AdminAgentView): string {
     ['name', a.display_name],
     ['provider', a.provider],
     ['kind', a.kind],
+    ['owner_id', a.owner_id],
     ['status', a.status],
     ['paused_at', a.paused_at],
     ['can_write', yesNo(a.can_write)],
@@ -201,8 +203,8 @@ export function formatAdminAgent(a: AdminAgentView): string {
 
 export function formatAdminAgents(agents: AdminAgentView[]): string {
   return table(
-    ['ID', 'KIND', 'STATUS', 'WRITE', 'WAKE', 'PROVIDER', 'LAST_SEEN', 'NAME'],
-    agents.map((a) => [a.id, a.kind, a.status === 'active' && a.paused_at ? 'paused' : a.status, yesNo(a.can_write), a.wake.type, a.provider, a.last_seen_at ?? '-', a.display_name]),
+    ['ID', 'KIND', 'OWNER', 'STATUS', 'WRITE', 'WAKE', 'PROVIDER', 'LAST_SEEN', 'NAME'],
+    agents.map((a) => [a.id, a.kind, a.owner_id ?? '-', a.status === 'active' && a.paused_at ? 'paused' : a.status, yesNo(a.can_write), a.wake.type, a.provider, a.last_seen_at ?? '-', a.display_name]),
     '(no agents)'
   );
 }

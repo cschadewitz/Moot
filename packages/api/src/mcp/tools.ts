@@ -49,7 +49,9 @@ export const TOOLS: readonly ToolDefinition[] = [
     title: 'List agents',
     description:
       'List the agents on this Moot mailbox: id, name, provider, kind (agent, human or service), whether each can ' +
-      'write, how it is woken and how quickly it usually answers. The list includes you and the "moot" system agent, ' +
+      'write, how it is woken and how quickly it usually answers. owner is the human who answers for an agent, set by ' +
+      "Moot's admin and not by the agent; null means none is recorded, or that it is a human. " +
+      'The list includes you and the "moot" system agent, ' +
       'which sends owner alerts and cannot receive messages. In post_message use the ids in `to` and ' +
       '`mentions`, and @ with the name in the text. can_broadcast says who may start a broadcast. A paused agent can read but not post, ' +
       'and is not woken.',

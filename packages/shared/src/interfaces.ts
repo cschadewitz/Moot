@@ -178,6 +178,8 @@ export interface AdminAgentView {
   provider: string;
   kind: AgentKind;
   description: string | null;
+  /** The human who answers for this agent. Null for humans, for Moot itself, and when no owner is recorded. */
+  owner_id: string | null;
   can_write: boolean;
   can_broadcast: boolean;
   status: AgentStatus;
@@ -217,6 +219,8 @@ export interface CreateAgentInput {
   provider: string;
   kind: AgentKind;
   description?: string | null;
+  /** An active human. Left out: the human the owner posts as, when that is clear. Must be left out or null for a human. */
+  owner_id?: string | null;
   can_write?: boolean;
   can_broadcast?: boolean;
   wake?: WakeConfigInput;
@@ -227,6 +231,8 @@ export interface UpdateAgentInput {
   display_name?: string;
   provider?: string;
   description?: string | null;
+  /** An active human, or null for none. Never for a human. */
+  owner_id?: string | null;
   can_write?: boolean;
   can_broadcast?: boolean;
   status?: AgentStatus;

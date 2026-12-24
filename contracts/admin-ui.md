@@ -6,7 +6,7 @@ them: a bearer token means nothing here, only the owner's session cookie does.
 | Path | Module | Shows |
 |---|---|---|
 | `/admin/login`, `/admin/logout` | `login.ts` | Sign-in through `OwnerAuth` |
-| `/admin/agents`, `/admin/agents/:id` | `pages/agents.ts` | Names, limits, wake timing, broadcast switch, pause |
+| `/admin/agents`, `/admin/agents/:id` | `pages/agents.ts` | Names, owners, limits, wake timing, broadcast switch, pause |
 | `/admin/connect`, `/admin/connect/:id` | `pages/connect.ts` | Create an agent, then its address, the steps and texts for its app, and its connections |
 | `/admin/threads`, `/admin/threads/new`, `/admin/threads/:id` | `pages/threads.ts` | Find, read, reply, start, close and reopen; group members |
 | `/admin/stats` | `pages/stats.ts` | Counts, sizes and response times, with charts |

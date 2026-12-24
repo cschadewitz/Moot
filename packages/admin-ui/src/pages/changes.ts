@@ -11,6 +11,7 @@ const AGENT_FIELDS: Record<string, string> = {
   display_name: 'Display name',
   description: 'Description',
   provider: 'Provider',
+  owner_id: 'Owner',
   can_write: 'Can post',
   can_broadcast: 'Can start broadcasts',
   status: 'Status',

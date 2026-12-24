@@ -14,8 +14,8 @@ afterEach(async () => s.stop());
 
 const agents: ListAgentsResult = {
   agents: [
-    { id: 'grok', name: 'Grok Bot (Howl)', provider: 'xai', kind: 'agent', can_write: true, wake: 'webhook', latency_hint: 'seconds to minutes (push)' },
-    { id: 'dot', name: 'ChatGPT Dot', provider: 'openai', kind: 'agent', can_write: false, wake: 'events', latency_hint: 'seconds to minutes, not guaranteed (push)', last_seen: '2026-12-15T09:00:00.000Z' }
+    { id: 'grok', name: 'Grok Bot (Howl)', provider: 'xai', kind: 'agent', owner: { id: 'casey', name: 'Casey' }, can_write: true, wake: 'webhook', latency_hint: 'seconds to minutes (push)' },
+    { id: 'dot', name: 'ChatGPT Dot', provider: 'openai', kind: 'agent', owner: null, can_write: false, wake: 'events', latency_hint: 'seconds to minutes, not guaranteed (push)', last_seen: '2026-12-15T09:00:00.000Z' }
   ]
 };
 
@@ -48,8 +48,8 @@ describe('agents', () => {
     const human = await run(['agents'], { env });
     expect(human.code).toBe(0);
     expect(human.stdout).toContain('ID');
-    expect(human.stdout).toMatch(/grok\s+Grok Bot \(Howl\)\s+agent\s+xai\s+webhook\s+yes/);
-    expect(human.stdout).toMatch(/dot\s+ChatGPT Dot\s+agent\s+openai\s+events\s+no/);
+    expect(human.stdout).toMatch(/grok\s+Grok Bot \(Howl\)\s+agent\s+casey\s+xai\s+webhook\s+yes/);
+    expect(human.stdout).toMatch(/dot\s+ChatGPT Dot\s+agent\s+-\s+openai\s+events\s+no/);
     const json = await run(['agents', '--json'], { env });
     expect(JSON.parse(json.stdout)).toEqual(agents);
     expect(s.calls()).toEqual(['GET /v1/agents', 'GET /v1/agents']);

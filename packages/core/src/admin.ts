@@ -46,7 +46,7 @@ import { recordChanges, type FieldChange } from './changes.js';
 import { changeMembers, parseMemberChange } from './groups.js';
 import type { MaintenanceModule } from './maintenance.js';
 import type { CoreMessages } from './messages.js';
-import { listAllThreads, postAsOwner } from './owner.js';
+import { defaultOwnerId, lockActiveHuman, listAllThreads, postAsOwner } from './owner.js';
 import { loadThreadView } from './threads.js';
 import { asInput, invalid, iso, isoReq, isPlainObject, lockAgentNames, optBool, optClampedInt, optInt, optString } from './util.js';
 
@@ -198,6 +198,7 @@ export function createCoreAdmin(
       field('display_name', (r) => r.display_name),
       field('description', (r) => r.description),
       field('provider', (r) => r.provider),
+      field('owner_id', (r) => r.owner_id),
       field('can_write', (r) => r.can_write),
       field('can_broadcast', (r) => r.can_broadcast),
       field('status', (r) => r.status),
@@ -212,6 +213,16 @@ export function createCoreAdmin(
       hidden('wake.url', a.wake_url !== null, b.wake_url !== null, a.wake_url === b.wake_url),
       hidden('wake.secret', hasSecret(a), hasSecret(b), sameSecret(a, b))
     ];
+  }
+
+  /** An owner is an active human, and only agents and services have one. */
+  async function requireOwner(tx: Queryable, kind: AgentKind, raw: unknown): Promise<string | null> {
+    if (raw === null) return null;
+    if (typeof raw !== 'string') throw invalid('owner_id must be the id of a human, or null');
+    if (kind === 'human') throw invalid('A human has no owner');
+    const owner = raw.length <= 64 ? await lockActiveHuman(tx, raw) : null;
+    if (owner === null) throw invalid('owner_id must name an active human agent');
+    return owner;
   }
 
   function protectSystem(id: string): void {
@@ -370,11 +381,13 @@ export function createCoreAdmin(
 
       const row = await db.transaction(async (tx) => {
         await lockAgentNames(tx);
+        const ownerId =
+          o.owner_id !== undefined ? await requireOwner(tx, kind, o.owner_id) : kind === 'human' ? null : await defaultOwnerId(tx, settings);
         const r = await tx.query<AgentRow>(
           `INSERT INTO agents (id, display_name, provider, kind, description, can_write,
                                wake_type, wake_url, wake_secret_ciphertext, wake_secret_ref, wake_debounce_s, wake_daily_cap, wake_skip_intents,
-                               posts_per_hour, max_body_bytes, max_recipients, can_broadcast)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+                               posts_per_hour, max_body_bytes, max_recipients, can_broadcast, owner_id)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
            ON CONFLICT (id) DO NOTHING
            RETURNING *`,
           [
@@ -394,7 +407,8 @@ export function createCoreAdmin(
             limits.posts_per_hour ?? 20,
             limits.max_body_bytes ?? 16384,
             limits.max_recipients ?? 10,
-            canBroadcast
+            canBroadcast,
+            ownerId
           ]
         );
         const created = r.rows[0];
@@ -432,6 +446,8 @@ export function createCoreAdmin(
         }
         if (o.provider !== undefined) set('provider', requireString(o.provider, 'provider', 64));
         if (o.description !== undefined) set('description', o.description === null ? null : (optString(o.description, 'description', 1000) ?? null));
+        // The same owner again is no change, even one who has been disabled since.
+        if (o.owner_id !== undefined && o.owner_id !== current.owner_id) set('owner_id', await requireOwner(tx, current.kind, o.owner_id));
         if (o.can_write !== undefined) set('can_write', requireBool(o.can_write, 'can_write'));
         if (o.can_broadcast !== undefined) set('can_broadcast', requireBool(o.can_broadcast, 'can_broadcast'));
         if (o.status !== undefined) {

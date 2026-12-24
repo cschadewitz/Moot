@@ -276,6 +276,8 @@ export interface OwnerPostInput {
   to?: string[];
   subject?: string;
   body: string;
+  /** As in PostMessageInput. */
+  mentions?: string[];
   idempotency_key?: string;
 }
 

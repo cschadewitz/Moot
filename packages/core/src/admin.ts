@@ -624,8 +624,9 @@ export function createCoreAdmin(
         created_at: Date;
         source: MessageSource;
         mentions: string[];
+        mention_names: string[];
       }>(
-        `SELECT id, seq, thread_id, from_agent, body, intent, in_reply_to, hop, created_at, source, mentions
+        `SELECT id, seq, thread_id, from_agent, body, intent, in_reply_to, hop, created_at, source, mentions, mention_names
            FROM messages WHERE thread_id = $1 ORDER BY seq ASC`,
         [threadId]
       );
@@ -654,6 +655,7 @@ export function createCoreAdmin(
           untrusted: true,
           thread_kind: thread.kind,
           mentions: x.mentions,
+          mention_names: x.mention_names,
           expects_reply: recipients.some((r) => r.expects_reply),
           recipients
         };

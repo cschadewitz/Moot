@@ -51,6 +51,8 @@ export interface PageResult {
   title: string;
   body: Html;
   status?: number;
+  /** Load /admin/mentions.js, the only script there is. Every other page allows none. */
+  mentions?: boolean;
 }
 /** After a form: go to `to` (a path under /admin) and show `notice` there once. */
 export interface FormResult {
@@ -86,8 +88,10 @@ export function headers(extra: Record<string, string> = {}): Headers {
   });
 }
 
-export function respond(status: number, page: Html): Response {
-  return new Response(page.text, { status, headers: headers() });
+export function respond(status: number, page: Html, script = false): Response {
+  const h = headers();
+  if (script) h.set('content-security-policy', `${h.get('content-security-policy')!}; script-src 'self'`);
+  return new Response(page.text, { status, headers: h });
 }
 
 export function redirect(location: string, setCookies: readonly string[] = []): Response {
@@ -164,7 +168,7 @@ export function pageRouter(routes: Hono, deps: AdminUiDeps, nav: NavId): PageRou
           const ok = r.query('ok');
           const error = r.query('error');
           const notice = error ? { kind: 'error' as const, text: error } : ok ? { kind: 'ok' as const, text: ok } : null;
-          return respond(p.status ?? 200, layout({ title: p.title, nav, body: p.body, notice, csrf: session.csrf }));
+          return respond(p.status ?? 200, layout({ title: p.title, nav, body: p.body, notice, csrf: session.csrf, mentions: p.mentions ?? false }), p.mentions);
         } catch (e) {
           if (isMootError(e)) return errorPage(e.httpStatus, e.code === 'not_found' ? 'Not found' : 'Something is missing', e.message, session.csrf);
           logUnexpected(c, e);

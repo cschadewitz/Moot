@@ -42,6 +42,8 @@ export interface NewMessage {
   wake?: string[];
   /** Recipients the body @mentions (group and broadcast threads). */
   mentions?: string[];
+  /** Names of `mentions`, in the same order. */
+  mentionNames?: string[];
 }
 
 export interface InsertedMessage {
@@ -62,11 +64,11 @@ export async function insertMessage(tx: Queryable, m: NewMessage): Promise<Inser
   await lockSeq(tx);
   const id = newMessageId();
   const ins = await tx.query<{ seq: number; created_at: Date }>(
-    `INSERT INTO messages (id, thread_id, from_agent, body, intent, in_reply_to, hop, source, idempotency_key, body_bytes, mentions, created_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, clock_timestamp())
+    `INSERT INTO messages (id, thread_id, from_agent, body, intent, in_reply_to, hop, source, idempotency_key, body_bytes, mentions, mention_names, created_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, clock_timestamp())
      ON CONFLICT (from_agent, idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING
      RETURNING seq, created_at`,
-    [id, m.threadId, m.from, m.body, m.intent, m.inReplyTo, m.hop, m.source, m.idempotencyKey, utf8Bytes(m.body), m.mentions ?? []]
+    [id, m.threadId, m.from, m.body, m.intent, m.inReplyTo, m.hop, m.source, m.idempotencyKey, utf8Bytes(m.body), m.mentions ?? [], m.mentionNames ?? []]
   );
   const row = ins.rows[0];
   if (!row) return null;

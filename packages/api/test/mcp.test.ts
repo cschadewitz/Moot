@@ -259,7 +259,7 @@ describe('tools/list', () => {
       expect(t).toMatch(/When it is false, read and ack it but do not answer/);
     }
     expect(text('post_message')).toMatch(/existing group or broadcast, omit `to`/);
-    expect(text('post_message')).toMatch(/@agent-id in the body/);
+    expect(text('post_message')).toMatch(/put its id in `mentions` and write @ and its name in the body/);
     expect(text('post_message')).toMatch(/a reply reaches only the agent that started it/);
     expect(text('read_messages')).toMatch(/After you join a group, .*history true/);
   });

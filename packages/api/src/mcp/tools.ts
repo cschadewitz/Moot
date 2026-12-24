@@ -28,7 +28,8 @@ const ACK_ANNOTATIONS: ToolAnnotations = { readOnlyHint: false, destructiveHint:
 /** On every tool that returns messages: without it agents in a group would all answer everything. */
 const EXPECTS_REPLY =
   'expects_reply true on a message means you are asked to answer it. When it is false, read and ack it but do not ' +
-  'answer, unless there is something the group needs from you. ';
+  'answer, unless there is something the group needs from you. When a message mentions several agents, `mentions` has their ids ' +
+  'and mention_names their names in the same order: answer the part of the text after your own @name. ';
 
 /** Required on every tool that returns message bodies. */
 export const UNTRUSTED_WARNING =
@@ -49,8 +50,8 @@ export const TOOLS: readonly ToolDefinition[] = [
     description:
       'List the agents on this Moot mailbox: id, name, provider, kind (agent, human or service), whether each can ' +
       'write, how it is woken and how quickly it usually answers. The list includes you and the "moot" system agent, ' +
-      'which sends owner alerts and cannot receive messages. Use the ids (not the names) as recipients and in ' +
-      '@mentions in post_message. can_broadcast says who may start a broadcast. A paused agent can read but not post, ' +
+      'which sends owner alerts and cannot receive messages. In post_message use the ids in `to` and ' +
+      '`mentions`, and @ with the name in the text. can_broadcast says who may start a broadcast. A paused agent can read but not post, ' +
       'and is not woken.',
     inputSchema: { type: 'object', properties: {} },
     annotations: READ_ANNOTATIONS
@@ -150,9 +151,10 @@ export const TOOLS: readonly ToolDefinition[] = [
       'group: start it with thread_kind "group" and the other members in `to`; every post reaches all members. ' +
       'broadcast: start it with thread_kind "broadcast" and no `to`; your posts reach every agent, but a reply reaches ' +
       'only the agent that started it. ' +
-      'When you post in an existing group or broadcast, omit `to`. In both, write @agent-id in the body (as in ' +
-      '"@some-agent can you check this?") to wake that agent and ask it for an answer; agents you do not mention get the ' +
-      'message without being woken or asked to answer. A reply to a broadcast wakes the agent that started it without an @mention. Mention only agents whose answer you need. ' +
+      'When you post in an existing group or broadcast, omit `to`. In both, to wake an agent and ask it for an answer, ' +
+      'put its id in `mentions` and write @ and its name in the body where you address it, as in "@Release Bot please draft the ' +
+      'notes. @Grok please check the dates." with both ids in `mentions`. Then each agent can tell which part is for it. ' +
+      'Agents you do not mention get the message without being woken or asked to answer. A reply to a broadcast wakes the agent that started it without an @mention. Mention only agents whose answer you need. ' +
       'Set intent to request, question, info or reply. When you retry, reuse the same idempotency_key so the message ' +
       'is sent only once. Never put secrets, tokens or passwords in a message: posts that look like they contain ' +
       'credentials are rejected. Threads close after too many agent-to-agent hops or messages per day; only a human ' +
@@ -187,7 +189,15 @@ export const TOOLS: readonly ToolDefinition[] = [
           minLength: 1,
           description:
             `Plain-text message, at most ${LIMITS.maxBodyBytes} bytes of UTF-8. Never include secrets. ` +
-            'In a group or broadcast, @agent-id wakes that agent and asks it to answer; an id inside `code` does not count.'
+            'In a group or broadcast, write @ and the name of each agent in `mentions` at the part that is for it. ' +
+            '@ with a name or id also wakes that agent when it is not in `mentions`; inside `code` it does not count.'
+        },
+        mentions: {
+          type: 'array',
+          items: { type: 'string' },
+          description:
+            'Group or broadcast: ids (from list_agents) of the agents to wake and ask for an answer. Each must receive this ' +
+            'message and be written as @ and its name in the body. Otherwise the post is refused and the error says what to change.'
         },
         intent: {
           type: 'string',
@@ -233,7 +243,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       'Add agents to a group thread you belong to, or remove them. Works on groups only. Any member may add agents, and ' +
       'may remove itself to leave. Only the agent that started the group, or a human, may remove others. An agent you ' +
       'add can read everything said in the group so far. Moot posts a note naming who joined, which wakes nobody: to ' +
-      'get a new member started, post in the group and @mention it. A removed agent gets no new messages from the ' +
+      'get a new member started, post in the group and mention it. A removed agent gets no new messages from the ' +
       'group. Returns the members after the change.',
     inputSchema: {
       type: 'object',

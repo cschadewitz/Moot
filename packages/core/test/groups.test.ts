@@ -76,6 +76,32 @@ describe('group threads: posting', () => {
     expect(await woken(all.message_id)).toEqual([]);
   });
 
+  it('ties a name in the text to the id in `mentions`, and keeps the name after a rename', async () => {
+    await env.core.admin.updateAgent({}, 'cat', { display_name: 'Release Cat' });
+    const g = await newGroup('ann', ['bob', 'cat'], 'hi');
+    const sent = await post('ann', { thread_id: g.thread_id, body: '@Release Cat draft it. @bob check the dates.', mentions: ['bob', 'cat'] });
+    expect(sent.mentioned).toEqual(['cat', 'bob']);
+    expect(await woken(sent.message_id)).toEqual(['bob', 'cat']);
+    await env.core.admin.updateAgent({}, 'cat', { display_name: 'CAT' });
+    const read = await env.core.messages.readMessages(who.cat!, { thread_id: g.thread_id, since_seq: g.seq });
+    expect(read.messages[0]).toMatchObject({ mentions: ['cat', 'bob'], mention_names: ['Release Cat', 'BOB'], expects_reply: true });
+  });
+
+  it('refuses a mention that is unknown, not a recipient, or missing from the text, and sends nothing', async () => {
+    const g = await newGroup('ann', ['bob', 'cat'], 'hi');
+    const said = (mentions: string[], body: string) => post('ann', { thread_id: g.thread_id, body, mentions });
+    expect((await expectMootError(said(['bbo'], '@bob hi'), 'unknown_agent')).details).toEqual({ unknown: ['bbo'] });
+    expect((await expectMootError(said(['dan'], '@dan hi'), 'invalid_request')).details).toEqual({ not_recipients: ['dan'] });
+    const e = await expectMootError(said(['bob', 'cat'], '@bob hi'), 'invalid_request');
+    expect(e.message).toContain('Write "@CAT" in the body');
+    expect(e.details).toEqual({ missing: ['cat'] });
+    await expectMootError(said('bob' as never, '@bob hi'), 'invalid_request');
+    expect((await env.core.messages.readMessages(who.bob!, { thread_id: g.thread_id })).messages).toHaveLength(1);
+    // Direct threads wake everyone in `to`; the list may repeat them, but not add anybody.
+    expect((await post('ann', { to: 'bob', body: 'hi', mentions: ['bob'] })).mentioned).toEqual([]);
+    await expectMootError(post('ann', { to: 'bob', body: 'hi', mentions: ['cat'] }), 'invalid_request');
+  });
+
   it('returns an unmentioned group message from wait_for_messages', async () => {
     const start = await newGroup('ann', ['dan']);
     const got = env.core.messages.waitForMessages(who.dan!, { since_seq: start.seq, timeout_s: 10 });

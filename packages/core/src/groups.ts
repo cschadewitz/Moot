@@ -21,6 +21,7 @@ export interface Audience {
   recipients: string[];
   /** Recipients the body @mentions. Empty in a direct thread. */
   mentions: string[];
+  mentionNames: string[];
   wake: string[];
 }
 
@@ -38,6 +39,8 @@ export interface AudienceQuery {
   kind: ThreadKind;
   sender: AgentRow;
   body: string;
+  /** `mentions` as given: each must be a recipient that the body mentions. */
+  mentions: string[];
   /** null for a new thread. Its row must be locked, so that member changes and posts take turns. */
   thread: { id: string; created_by: string } | null;
   /** `to` as given. In an existing group or broadcast it is only checked. */
@@ -47,7 +50,11 @@ export interface AudienceQuery {
 }
 
 export async function resolveAudience(tx: Queryable, q: AudienceQuery): Promise<Audience> {
-  if (q.kind === 'direct') return { recipients: q.named, mentions: [], wake: q.named };
+  if (q.kind === 'direct') {
+    // Everyone in `to` is woken, so a list adds nothing here. It may not name anybody else.
+    requireRecipients(q.mentions, q.named);
+    return { recipients: q.named, mentions: [], mentionNames: [], wake: q.named };
+  }
 
   const isReply = q.kind === 'broadcast' && q.thread !== null && q.thread.created_by !== q.sender.id;
   let recipients: string[];
@@ -57,16 +64,31 @@ export async function resolveAudience(tx: Queryable, q: AudienceQuery): Promise<
   if (recipients.length === 0) throw invalid('There is nobody else in this thread to receive the message');
 
   // Every agent counts here, recipient or not: `@bob-` never means bob while there is an agent bob-.
-  const hyphened = await tx.query<{ id: string }>(`SELECT id FROM agents WHERE id LIKE '%-'`);
-  const known = new Set(hyphened.rows.map((x) => x.id));
-  const mentions = parseMentions(q.body, (id) => known.has(id)).filter((id) => recipients.includes(id));
+  const agents = (await tx.query<{ id: string; name: string; status: string }>('SELECT id, display_name AS name, status FROM agents')).rows;
+  const nameOf = new Map(agents.map((a) => [a.id, a.name]));
+  const unknown = q.mentions.filter((id) => !agents.some((a) => a.id === id && a.status === 'active'));
+  if (unknown.length > 0) throw unknownAgents(unknown);
+  requireRecipients(q.mentions, recipients);
+  const mentions = parseMentions(q.body, agents).filter((id) => recipients.includes(id));
+  const unwritten = q.mentions.filter((id) => !mentions.includes(id));
+  if (unwritten.length > 0) {
+    const names = unwritten.map((id) => `"@${nameOf.get(id)}"`).join(', ');
+    throw invalid(`In mentions but not in the body: ${unwritten.join(', ')}. Write ${names} in the body, at the part that is for that agent.`, {
+      missing: unwritten
+    });
+  }
   if (mentions.length > q.sender.max_recipients) {
     throw new MootError('too_many_recipients', `At most ${q.sender.max_recipients} mentions per message`, {
       details: { max: q.sender.max_recipients }
     });
   }
   // A reply to a broadcast goes to its creator alone and wakes it, mentioned or not.
-  return { recipients, mentions, wake: isReply ? recipients : mentions };
+  return { recipients, mentions, mentionNames: mentions.map((id) => nameOf.get(id)!), wake: isReply ? recipients : mentions };
+}
+
+function requireRecipients(mentions: string[], recipients: string[]): void {
+  const outside = mentions.filter((id) => !recipients.includes(id));
+  if (outside.length > 0) throw invalid(`In mentions but not receiving this message: ${outside.join(', ')}`, { not_recipients: outside });
 }
 
 async function groupRecipients(tx: Queryable, threadId: string, to: string[] | undefined): Promise<string[]> {
@@ -106,7 +128,7 @@ export interface MemberChange {
   remove: string[];
 }
 
-function parseIds(v: unknown, name: string): string[] {
+export function parseIds(v: unknown, name: string): string[] {
   if (v === undefined || v === null) return [];
   if (!Array.isArray(v) || v.some((id) => typeof id !== 'string' || id.length === 0 || id.length > 64)) {
     throw invalid(`${name} must be an array of agent ids`);

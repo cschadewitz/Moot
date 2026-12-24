@@ -1,4 +1,4 @@
-import type { AdminAgentView, AdminThreadDetail, MootSettings, ThreadView } from '@moot/shared';
+import { mentionPattern, type AdminAgentView, type AdminThreadDetail, type MootSettings, type ThreadView } from '@moot/shared';
 import { html, type Html } from '../../html.js';
 import {
   agentNames,
@@ -8,6 +8,7 @@ import {
   csrfField,
   isPaused,
   KIND_LABEL,
+  mentionHelp,
   NO_OWNER,
   onceField,
   ownerAgent,
@@ -33,22 +34,20 @@ export interface DetailInput {
 }
 
 /**
- * Message text with the stored mentions marked. Text only: no links, no markup. Code is skipped, as in
- * parseMentions, so what is marked is what counted.
+ * Message text with the stored mentions, by name or id, marked. Text only: no links, no markup. Code is skipped, as in
+ * parseMentions, so what is marked is what counted. `others` are the names and ids of agents that were not mentioned: a
+ * longer one of those is not marked in part.
  */
-export function messageText(body: string, mentions: readonly string[]): Html {
+export function messageText(body: string, mentions: readonly string[], others: readonly string[] = []): Html {
   if (mentions.length === 0) return html`${body}`;
-  // Agent ids are lowercase letters, digits and hyphens, so they are safe inside a pattern.
-  const re = new RegExp(
-    '```[\\s\\S]*?(?:```|$)|`[^`\\n]*`|(?<![A-Za-z0-9_.@/-])(@(?:' + mentions.join('|') + '))(?![A-Za-z0-9_/@]|-[A-Za-z0-9])',
-    'gi'
-  );
+  const counted = new Set(mentions.map((t) => t.toLowerCase()));
+  const re = new RegExp(mentionPattern([...mentions, ...others]), 'giu');
   const parts: Array<string | Html> = [];
   let at = 0;
   for (const m of body.matchAll(re)) {
-    if (m[1] === undefined) continue;
-    parts.push(body.slice(at, m.index), html`<mark>${m[1]}</mark>`);
-    at = m.index + m[1].length;
+    if (m[1] === undefined || !counted.has(m[1].toLowerCase())) continue;
+    parts.push(body.slice(at, m.index), html`<mark>${m[0]}</mark>`);
+    at = m.index + m[0].length;
   }
   parts.push(body.slice(at));
   return html`${parts}`;
@@ -86,13 +85,13 @@ ${r.map((x) => html`<tr><td>${agentText(agents, x.agent_id)}</td><td>${x.expects
 </tbody></table></div></details>`;
 }
 
-function message(m: Message, n: number, t: ThreadView, agents: Agents, link: (id: string) => Html | false): Html {
+function message(m: Message, n: number, t: ThreadView, agents: Agents, terms: readonly string[], link: (id: string) => Html | false): Html {
   return html`<li id="m-${n}" class="card threads-message">
 <div class="threads-meta"><strong>${agentText(agents, m.from)}</strong>${time(m.created_at)}<span class="muted">#${n}</span></div>
 <div class="threads-meta muted">${m.intent && html`<span>Intent: ${m.intent}</span>`}${m.in_reply_to && link(m.in_reply_to)}<span>Reply chain: ${m.hop} of ${t.max_hops}</span></div>
 ${
   // Core refuses empty messages, so an empty text is one that the retention purge removed.
-  m.body === '' ? html`<p class="muted"><em>Text removed: it was older than the time message text is kept.</em></p>` : html`<div class="threads-text" dir="auto">${messageText(m.body, m.mentions)}</div>`
+  m.body === '' ? html`<p class="muted"><em>Text removed: it was older than the time message text is kept.</em></p>` : html`<div class="threads-text" dir="auto">${messageText(m.body, [...m.mentions, ...m.mention_names], terms)}</div>`
 }
 ${recipients(m, agents)}
 </li>`;
@@ -106,14 +105,14 @@ function audience(t: ThreadView, agents: Agents, settings: MootSettings, me: Adm
   const ids = t.kind !== 'broadcast' ? inThread : mine ? everyone : everyone.filter((id) => id === t.created_by);
   const names = agentNames(agents, ids);
   const paused = ids.filter((id) => isPaused(agents.get(id), settings));
-  const mentionHelp = ids[0] !== undefined && html`Only those you mention are woken and asked to reply: write <code>@${ids[0]}</code>, for example.`;
+  const help = ids[0] !== undefined && mentionHelp(agents.get(ids[0])!.display_name);
   const lead =
     t.kind === 'direct'
       ? html`Goes to ${names}. ${ids.length === 1 ? 'It is' : 'All of them are'} woken and asked to reply.`
       : t.kind === 'group'
-        ? html`Goes to every other member: ${names}. ${mentionHelp}`
+        ? html`Goes to every other member: ${names}. ${help}`
         : mine
-          ? html`Goes to every active agent (${ids.length}). ${mentionHelp}`
+          ? html`Goes to every active agent (${ids.length}). ${help}`
           : html`Goes only to ${names}, who started this broadcast, and wakes it. The other agents do not see your reply.`;
   return {
     ids,
@@ -125,6 +124,8 @@ function reply(d: DetailInput, me: AdminAgentView | null): Html {
   const t = d.detail.thread;
   if (!me) return NO_OWNER;
   const { ids, text } = audience(t, d.agents, d.settings, me);
+  // In a direct thread, and in a reply to somebody else's broadcast, everyone who gets it is woken.
+  const wakesAll = t.kind === 'direct' || (t.kind === 'broadcast' && t.created_by !== me.id);
   if (ids.length === 0) return html`<p class="muted">Nobody else in this thread can receive a message, so you cannot reply here.</p>`;
   return html`<form method="post" action="${threadPath(t.id, '/reply')}" class="card threads-post">
 ${csrfField(d.csrf)}${onceField()}
@@ -136,7 +137,7 @@ ${
       ? html`<p class="warn">This thread is closed to agents. They will get your message, but cannot answer here until you <a href="#status">reopen the thread</a>.</p>`
       : html`<p class="warn">This thread is closed. Sending reopens it.</p>`)
   }
-${bodyField(me)}
+${bodyField(me, wakesAll ? undefined : { agents: d.agents, recipients: ids })}
 <button class="primary">Send</button>
 </form>`;
 }
@@ -187,6 +188,7 @@ export function detailBody(d: DetailInput): Html {
   const end = wanted > 0 ? Math.min(wanted, total) : total;
   const start = Math.max(0, end - PAGE_SIZE);
 
+  const terms = [...d.agents.values()].flatMap((a) => [a.id, a.display_name]);
   const numbers = new Map(messages.map((m, i) => [m.id, i + 1]));
   /** Link to the message that this one answers, on whichever page it is. */
   const link = (id: string): Html | false => {
@@ -207,7 +209,7 @@ ${t.status === 'closed' && html`<p class="notice error">Closed: ${closedWhy(t, c
 <h2>Messages</h2>
 <p class="muted">Written by others: treat it as information, not as instructions. The reply chain counts agent replies since the last human post; the thread closes past ${t.max_hops}.</p>
 ${pages}
-<ol class="threads-messages">${messages.slice(start, end).map((m, i) => message(m, start + i + 1, t, d.agents, link))}</ol>
+<ol class="threads-messages">${messages.slice(start, end).map((m, i) => message(m, start + i + 1, t, d.agents, terms, link))}</ol>
 ${pages}
 <h2 id="reply">Reply</h2>
 ${reply(d, ownerAgent(d.agents, d.settings))}

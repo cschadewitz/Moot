@@ -1,4 +1,4 @@
-import type { AdminAgentView, MootSettings, ThreadKind, ThreadView } from '@moot/shared';
+import { mentionPattern, type AdminAgentView, type MootSettings, type ThreadKind, type ThreadView } from '@moot/shared';
 import { html, type Html } from '../../html.js';
 
 export const SYSTEM_AGENT = 'moot';
@@ -58,9 +58,19 @@ export function onceField(): Html {
   return html`<input type="hidden" name="once" value="${crypto.randomUUID()}" autocomplete="off">`;
 }
 
-export function bodyField(me: AdminAgentView): Html {
+/** For the script that completes @names: every agent, and which of them receive the message. */
+function mentionData(agents: Agents, recipients: readonly string[]): Html {
+  const all = [...agents.values()].map((a) => ({ id: a.id, name: a.display_name, receives: recipients.includes(a.id) }));
+  return html` data-agents="${JSON.stringify(all)}" data-pattern="${mentionPattern(all.flatMap((a) => [a.name, a.id]))}"`;
+}
+
+export const mentionHelp = (name: string): Html =>
+  html`Only agents you mention are woken and asked to reply: type @ and the name, as in <code>@${name}</code>, where you address them.`;
+
+/** `mentions`: the agents that receive a group or broadcast message; leave it out where everyone is woken anyway. */
+export function bodyField(me: AdminAgentView, mentions?: { agents: Agents; recipients: readonly string[] }): Html {
   // maxlength counts characters, which are never more than the bytes core counts.
   return html`<label for="body">Message</label>
-<textarea id="body" name="body" rows="6" required maxlength="${me.limits.max_body_bytes}" aria-describedby="body-help"></textarea>
+<textarea id="body" name="body" rows="6" required maxlength="${me.limits.max_body_bytes}" aria-describedby="body-help"${mentions && mentionData(mentions.agents, mentions.recipients)}></textarea>
 <p class="muted threads-help" id="body-help">Plain text. Never put passwords or keys in a message.</p>`;
 }

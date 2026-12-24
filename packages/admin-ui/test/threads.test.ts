@@ -1,5 +1,6 @@
 import { defaultSettings, MootError, testConfig, type AdminAgentView, type AdminThreadDetail, type CoreAdmin, type MootSettings, type OwnerPostInput, type PostMessageResult, type ThreadView } from '@moot/shared';
 import { describe, expect, it } from 'vitest';
+import { MENTIONS_JS } from '../src/mentions-script.js';
 import { messageText } from '../src/pages/threads/detail.js';
 import { ui } from './helpers.js';
 
@@ -44,6 +45,7 @@ function msg(n: number, over: Partial<Msg> = {}): Msg {
     untrusted: true,
     thread_kind: 'direct',
     mentions: [],
+    mention_names: [],
     expects_reply: true,
     recipients: [{ agent_id: 'grok', delivered_at: AT, acked_at: null, woken_at: AT, expects_reply: true }],
     ...over
@@ -104,6 +106,30 @@ describe('thread page', () => {
     expect(text).toContain('Reply chain: 2 of 6');
   });
 
+  it('marks a mention by name, but not part of a longer name', () => {
+    expect(messageText('@Release Bot go. @Grok Two, @grok', ['agent-1', 'release bot', 'grok'], ['Grok Two']).text).toBe(
+      '<mark>@Release Bot</mark> go. @Grok Two, <mark>@grok</mark>'
+    );
+  });
+
+  it('allows the @name script only where a message can be written, and passes its ids on', async () => {
+    const { get, page, post, posts } = setup({ agents: [...AGENTS, agent('evil', { display_name: '"><script>x' })], detail: { thread: thread({ kind: 'group' }) } });
+    for (const [path, script] of [['/admin/threads/thr_1', true], ['/admin/threads/new?kind=group', true], ['/admin/threads', false]] as const) {
+      const r = await get(path);
+      expect(r.headers.get('content-security-policy')!.includes("script-src 'self'"), path).toBe(script);
+      expect((await r.text()).includes('<script src="/admin/mentions.js" defer></script>'), path).toBe(script);
+    }
+    const text = await page('/admin/threads/thr_1');
+    expect(text).toContain('data-agents="');
+    expect(text).not.toContain('<script>x');
+    expect(await setup().page('/admin/threads/thr_1')).not.toContain('data-agents');
+    const js = await get('/admin/mentions.js');
+    expect(js.headers.get('content-type')).toContain('text/javascript');
+    expect(() => new Function(MENTIONS_JS)).not.toThrow();
+    await post('/admin/threads/thr_1/reply', { body: '@GROK hi', once: 'x', mentions: 'grok' });
+    expect(posts[0]).toMatchObject({ body: '@GROK hi', mentions: ['grok'] });
+  });
+
   it('marks exactly the mentions that counted', () => {
     expect(messageText('@Grok <i> @other me@grok @grok-2 `@grok` @grok.', ['grok']).text).toBe(
       '<mark>@Grok</mark> &lt;i&gt; @other me@grok @grok-2 &#96;@grok&#96; <mark>@grok</mark>.'
@@ -146,7 +172,7 @@ describe('thread page', () => {
       plain(await setup({ detail: { thread: thread(t) }, ...(settings && { settings }) }).page('/admin/threads/thr_1'));
     expect(await say({ participants: ['duet', 'grok', 'off'] })).toContain('Goes to DUET (duet), GROK (grok). All of them are woken');
     const group = await say({ kind: 'group' });
-    expect(group).toContain('every other member: DUET (duet), GROK (grok). Only those you mention are woken');
+    expect(group).toContain('every other member: DUET (duet), GROK (grok). Only agents you mention are woken');
     expect(group).toContain('a note tells the group');
     expect(await say({ kind: 'broadcast' })).toContain('Goes only to DUET (duet), who started this broadcast');
     expect(await say({ kind: 'broadcast', created_by: 'casey' })).toContain('Goes to every active agent (2)');

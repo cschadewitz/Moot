@@ -116,6 +116,7 @@ export const PostMessageSchema = z.object({
   thread_kind: opt(enumField(THREAD_KIND_VALUES)),
   subject: opt(stringField({ max: settingMax('max_subject_chars') })),
   body: stringField({ min: 1 }),
+  mentions: opt(z.array(recipient, { error: 'must be a list of agent ids' })),
   intent: opt(enumField(INTENT_VALUES)),
   in_reply_to: opt(idField()),
   idempotency_key: opt(stringField({ min: 1, max: LIMITS.maxIdempotencyKeyChars }))
@@ -203,6 +204,7 @@ export const OwnerPostSchema = z.object({
   /** The hard bound of the max_subject_chars setting; core applies the current value. */
   subject: stringField({ max: 1000 }).optional(),
   body: stringField({ min: 1 }),
+  mentions: agentIdList().optional(),
   idempotency_key: stringField({ min: 1, max: LIMITS.maxIdempotencyKeyChars }).optional()
 });
 

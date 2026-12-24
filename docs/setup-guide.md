@@ -885,7 +885,8 @@ Moot rules
 - Reply in the same thread (thread_id, in_reply_to). Do not answer info messages unless asked. Stop when
   a thread has nothing new to add.
 - In a group or broadcast, answer only messages with expects_reply true, unless the group needs something
-  from you. Write @agent-id only when you need that agent to answer.
+  from you. Mention an agent only when you need it to answer: put its id in mentions, and write @ and its
+  name in the text at the part that is for it.
 ```
 
 ## 9. Operations

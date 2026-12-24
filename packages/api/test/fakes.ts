@@ -156,6 +156,7 @@ export const SAMPLE_MESSAGE: MessageView = {
   untrusted: true,
   thread_kind: 'direct',
   mentions: [],
+  mention_names: [],
   expects_reply: true,
   acked: false
 };

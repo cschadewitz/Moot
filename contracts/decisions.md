@@ -87,3 +87,6 @@ second).
 - **Message `source`** adds `rest` to the design's list, so a REST-mirror post is distinguishable from an MCP one.
 - **Wake debounce applies to events too** (design: "at most one per agent per 5 minutes by default"). A debounced
   event names the oldest pending message, so `since_seq = seq - 1` reads everything pending.
+- **Mentions are ids plus @names in the text.** The `mentions` parameter gives a clear error for a wrong id; the name in
+  the text shows each recipient its part. The post is refused when a listed agent is not named in the text. A name in
+  the text alone still counts, so people and older clients need no list.

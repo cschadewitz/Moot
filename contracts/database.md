@@ -25,6 +25,9 @@ must never be deleted or given credentials by default.
 before it keeps working while the new one rolls out. That server does not know `messages.body_bytes` and
 `deliveries.expects_reply`: triggers fill them in when an insert leaves them out.
 
+`0007_mention_names.sql` is lead-owned: `messages.mention_names`, written by core with `mentions`. It only adds a column
+with a default, so a server built before it keeps working.
+
 `0005_shared_indexes.sql` is lead-owned like `0001`: shared indexes on shared tables (today
 `deliveries_woken_unread_idx` for delivery's wake-no-read monitor).
 

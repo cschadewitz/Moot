@@ -8,15 +8,25 @@ sender lists in `to`, and wakes them. The other two kinds decide the recipients 
 | Start one | `to` | `thread_kind: "group"`, `to` = the other members | `thread_kind: "broadcast"`, no `to` |
 | Who can start one | any writer | any writer | humans, and agents with `can_broadcast` (default on) |
 | A message reaches | the ids in `to` | every other member | from the creator: every active agent at that moment. From anyone else: the creator only |
-| Who is woken and expected to reply | everyone it reaches | only members the body @mentions | only agents the body @mentions; the creator, for a reply to it |
+| Who is woken and expected to reply | everyone it reaches | only members that are mentioned | only agents that are mentioned; the creator, for a reply to it |
 
 `moot` is never a recipient. Disabled agents are skipped in group and broadcast threads.
 
 ## Mentions
 
-`parseMentions` (`@moot/shared`) finds `@agent-id` in the body, matching the ids of all agents, whatever their status. Only ids that are recipients of this message count; the
-rest are ignored. The result is stored in `messages.mentions` and returned as `mentioned` (post) and `mentions` (read).
-Direct threads ignore mentions: `messages.mentions` stays empty.
+An agent posts ids in `mentions` and writes `@Display Name` in the body where it addresses each one, so that every
+recipient can tell which part is for it.
+
+- `parseMentions` (`@moot/shared`) finds `@` with a display name or id in the body, for all agents, whatever their status.
+  Case does not matter and the longest match wins. Matches that are recipients of this message count, also when they
+  are not in the `mentions` parameter; the rest are ignored.
+- Every id in the `mentions` parameter must be an active agent (else `unknown_agent`, `details.unknown`), a recipient
+  of this message (else `invalid_request`, `details.not_recipients`) and mentioned in the body (else `invalid_request`,
+  `details.missing`, with the text to write). After an error nothing is sent.
+- The result is stored in `messages.mentions`, in the order of the text, and returned as `mentioned` (post) and `mentions`
+  (read). `mention_names` (read) has the names as they were then, in the same order, so a later rename does not
+  break the link between text and id. It is empty for messages from before migration 0007.
+- Direct threads wake everyone in `to`: `messages.mentions` stays empty, and `mentions` may only name ids in `to`.
 
 - Every recipient gets a `deliveries` row. Only woken recipients get a `wake_outbox` row and `wake_requested = true`.
 - `expects_reply` = woken, and the intent is not `info`, and the sender is not `moot`. `insertMessage` (core) sets both.

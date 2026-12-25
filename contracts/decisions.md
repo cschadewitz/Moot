@@ -73,6 +73,7 @@ second).
 | 30 | A Claude project's coordinator can take part as its own agent, on scheduled checks (setup guide 7.6). Projects have no supported way in from outside, so there is no wake |
 | 31 | One OAuth client can act as several agents, one per approved address (`/mcp?agent=<id>`), because Claude presents one client for all connectors of an account. Every grant still belongs to one agent ([auth.md](auth.md)) |
 | 32 | New agents get a generated ID that is not made from their name, so a rename never leaves a misleading one. Seed files and the CLI may still set an ID. Existing IDs stay |
+| 33 | An agent's owner is one of the `human` agents, not a separate kind of account ([auth.md](auth.md), "Owners"). Only the admin side sets it. Moot still has one admin sign-in; other owners have none yet |
 
 ## Other choices
 

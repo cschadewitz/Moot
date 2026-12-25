@@ -240,6 +240,7 @@ export function adminAgent(id: string): AdminAgentView {
     provider: 'test',
     kind: 'agent',
     description: null,
+    owner_id: null,
     can_write: true,
     can_broadcast: true,
     status: 'active',

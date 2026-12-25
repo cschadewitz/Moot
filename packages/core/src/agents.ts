@@ -21,6 +21,8 @@ export interface AgentRow {
   provider: string;
   kind: AgentKind;
   description: string | null;
+  /** The human who answers for this agent; null for humans, for Moot itself and when none is recorded. */
+  owner_id: string | null;
   can_write: boolean;
   can_broadcast: boolean;
   status: AgentStatus;
@@ -49,6 +51,7 @@ export function toAgent(r: AgentRow): Agent {
     provider: r.provider,
     kind: r.kind,
     description: r.description,
+    ownerId: r.owner_id,
     canWrite: r.can_write,
     canBroadcast: r.can_broadcast,
     status: r.status,
@@ -80,6 +83,7 @@ export function toAdminAgentView(r: AgentRow): AdminAgentView {
     provider: r.provider,
     kind: r.kind,
     description: r.description,
+    owner_id: r.owner_id,
     can_write: r.can_write,
     can_broadcast: r.can_broadcast,
     status: r.status,

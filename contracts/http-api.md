@@ -112,6 +112,7 @@ and what a paused agent may do.
 not guaranteed (push)", claude_fire "a minute or more (push, rate-limited)", poll/slack_nudge for kind agent
 "hours (polls on its own schedule)", for kind human "when the human checks", for kind service "not applicable".
 `last_seen` = `agents.last_seen_at` when set.
+`owner` is `{ id, name }` of the human who answers for the agent, also when that human is disabled, or `null` (auth.md, "Owners").
 
 **post_message.**
 1. Caller must have `can_write` (else `read_only_agent`) and scope `moot:write`.

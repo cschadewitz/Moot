@@ -21,7 +21,7 @@ const page = (a: AdminAgentView, clients: OAuthClientView[] = []) =>
 describe('creating an agent', () => {
   it('creates it for the chosen app and goes on to the steps', async () => {
     const created: CreateAgentInput[] = [];
-    const h = ui({ core: { createAgent: async (_c, input) => (created.push(input), agent({ id: 'agent-7k3m9x2p' })) } });
+    const h = ui({ core: { listAgents: async () => [], createAgent: async (_c, input) => (created.push(input), agent({ id: 'agent-7k3m9x2p' })) } });
     expect(await (await h.get('/admin/connect')).text()).toContain('value="claude" checked');
     const res = await h.post('/admin/connect', { name: 'Release Bot', app: 'chatgpt' });
     expect(res.status).toBe(303);
@@ -29,9 +29,25 @@ describe('creating an agent', () => {
     expect(created).toEqual([{ display_name: 'Release Bot', provider: 'openai', kind: 'agent', wake: { type: 'events' } }]);
   });
 
+  it('asks whose it is only when there are several humans', async () => {
+    const created: CreateAgentInput[] = [];
+    const human = (id: string, over: Partial<AdminAgentView> = {}): AdminAgentView => agent({ id, display_name: id.toUpperCase(), kind: 'human', ...over });
+    const start = async (agents: AdminAgentView[], path = '/admin/connect') => {
+      const h = ui({ core: { listAgents: async () => agents, createAgent: async (_c, input) => (created.push(input), agent()) } });
+      return { h, text: await (await h.get(path)).text() };
+    };
+    expect((await start([human('casey'), human('gone', { status: 'disabled' }), agent()])).text).not.toContain('name="owner"');
+    const { h, text } = await start([human('casey'), human('robin'), human('gone', { status: 'disabled' }), agent()], '/admin/connect?owner=robin');
+    expect(text).toContain('<option value="casey">CASEY (casey)</option><option value="robin" selected>ROBIN (robin)</option></select>');
+    await h.post('/admin/connect', { name: 'Theirs', app: 'other', owner: 'robin' });
+    await h.post('/admin/connect', { name: 'Mine', app: 'other', owner: '' });
+    expect(created.map((c) => c.owner_id)).toEqual(['robin', undefined]);
+  });
+
   it('keeps what was entered when it is refused', async () => {
     const h = ui({
       core: {
+        listAgents: async () => [],
         createAgent: async () => {
           throw new MootError('conflict', 'Another agent is named Duet "2"');
         }

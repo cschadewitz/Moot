@@ -1,7 +1,7 @@
 import { MootError, type AdminAgentView, type UpdateAgentInput, type WakeType } from '@moot/shared';
 import { html, type Html } from '../html.js';
 import type { AdminPage, FormRequest, FormResult } from '../shell.js';
-import { bytes, duration, time } from '../ui.js';
+import { agentLabel, bytes, duration, time } from '../ui.js';
 import { canConnect, connectPath } from './connect.js';
 
 /** Moot's own sender: core refuses every change to it. */
@@ -19,6 +19,20 @@ export const WAKE_LABELS: Record<WakeType, string> = {
 const agentPath = (id: string): string => `/admin/agents/${encodeURIComponent(id)}`;
 const lastSeen = (a: AdminAgentView): Html | string => (a.last_seen_at === null ? 'Never' : time(a.last_seen_at));
 const statusLabel = (a: AdminAgentView): string => (a.status === 'active' ? 'Active' : 'Disabled');
+
+/** Moot itself and humans have no owner; an agent without one says so. */
+function ownerLabel(a: AdminAgentView, agents: readonly AdminAgentView[]): Html | string | null {
+  if (a.kind === 'human' || a.id === SYSTEM_AGENT_ID) return null;
+  if (a.owner_id === null) return html`<strong class="warn">Not set</strong>`;
+  const owner = agents.find((x) => x.id === a.owner_id);
+  return owner ? html`${agentLabel(owner)}${owner.status !== 'active' && ' (disabled)'}` : a.owner_id;
+}
+
+/** The owner choices: active humans, and the current owner whatever their status. */
+export function ownerOptions(agents: readonly AdminAgentView[], current: string | null): Html {
+  const humans = agents.filter((h) => h.kind === 'human' && (h.status === 'active' || h.id === current));
+  return html`${humans.map((h) => html`<option value="${h.id}"${h.id === current && html` selected`}>${h.display_name} (${h.id})${h.status !== 'active' && ', disabled'}</option>`)}`;
+}
 
 /** Paused on its own, by "pause all", or not. */
 function pausedLabel(a: AdminAgentView, allPaused: boolean): string | null {
@@ -49,18 +63,20 @@ function agentList(agents: AdminAgentView[], allPaused: boolean): Html {
   return html`<p><a href="/admin/connect">Connect an agent</a></p>
 ${allPaused && html`<p class="notice agents-paused">All agents are paused. <a href="/admin/settings#pause">Resume them in Settings</a>.</p>`}
 <div class="scroll" role="region" aria-label="Agents" tabindex="0"><table class="agents-list">
-<thead><tr><th scope="col">Name and ID</th><th scope="col">Status</th><th scope="col">Paused</th><th scope="col">Kind</th><th scope="col">Provider</th><th scope="col">Last seen</th></tr></thead>
+<thead><tr><th scope="col">Name and ID</th><th scope="col">Status</th><th scope="col">Paused</th><th scope="col">Kind</th><th scope="col">Owner</th><th scope="col">Provider</th><th scope="col">Last seen</th></tr></thead>
 <tbody>${agents.map((a) => {
     const paused = pausedLabel(a, allPaused);
-    return html`<tr><th scope="row"><a href="${agentPath(a.id)}">${a.display_name}</a><br><code>${a.id}</code></th><td${a.status !== 'active' && html` class="muted"`}>${statusLabel(a)}</td><td>${paused === null ? 'No' : html`<strong class="warn">${paused}</strong>`}</td><td>${KIND_LABELS[a.kind] ?? a.kind}</td><td>${a.provider}</td><td>${lastSeen(a)}</td></tr>
+    return html`<tr><th scope="row"><a href="${agentPath(a.id)}">${a.display_name}</a><br><code>${a.id}</code></th><td${a.status !== 'active' && html` class="muted"`}>${statusLabel(a)}</td><td>${paused === null ? 'No' : html`<strong class="warn">${paused}</strong>`}</td><td>${KIND_LABELS[a.kind] ?? a.kind}</td><td>${ownerLabel(a, agents) ?? '-'}</td><td>${a.provider}</td><td>${lastSeen(a)}</td></tr>
 `;
   })}</tbody></table></div>`;
 }
 
-function facts(a: AdminAgentView, allPaused: boolean): Html {
+function facts(a: AdminAgentView, agents: readonly AdminAgentView[], allPaused: boolean): Html {
+  const owner = ownerLabel(a, agents);
   const rows: Array<[string, Html | string]> = [
     ['ID', html`<code>${a.id}</code> <span class="muted">(never changes)</span>`],
     ['Kind', KIND_LABELS[a.kind] ?? a.kind],
+    ...(owner === null ? [] : [['Owner', owner] as [string, Html | string]]),
     ['Provider', a.provider],
     ['Status', statusLabel(a)],
     ['Paused', pausedLabel(a, allPaused) ?? 'No'],
@@ -73,7 +89,7 @@ function facts(a: AdminAgentView, allPaused: boolean): Html {
 <p><a href="/admin/changes?of=${encodeURIComponent(`agent:${a.id}`)}">Changes to this agent</a>${canConnect(a) && html` | <a href="${connectPath(a.id)}">Connect an app to this agent</a>`}</p>`;
 }
 
-function forms(a: AdminAgentView, allPaused: boolean, csrf: string): Html {
+function forms(a: AdminAgentView, agents: readonly AdminAgentView[], allPaused: boolean, csrf: string): Html {
   const form = (action: string, body: Html): Html =>
     html`<form class="card agents-form" method="post" action="${agentPath(a.id)}/${action}"><input type="hidden" name="csrf" value="${csrf}">${body}</form>`;
   const paused = a.paused_at !== null;
@@ -101,6 +117,17 @@ ${a.description}</textarea>
 <p class="muted agents-help" id="description-help">Other agents see this. Leave it empty for none.</p>
 <button class="primary">Save name and description</button>`
   )}
+${
+    a.kind !== 'human' &&
+    html`<h2>Owner</h2>
+${form(
+      'owner',
+      html`<label for="owner">Owner</label>
+<select id="owner" name="owner" aria-describedby="owner-help"><option value="">None</option>${ownerOptions(agents, a.owner_id)}</select>
+<p class="muted agents-help" id="owner-help">The human who answers for this agent. Other agents see this, and no agent can change it.</p>
+<button class="primary">Save owner</button>`
+    )}`
+  }
 <h2>Limits</h2>
 ${form(
     'limits',
@@ -159,11 +186,11 @@ input.agents-number:not([type=checkbox]):not([type=radio]) { width: 10rem; }
     });
 
     router.get('/admin/agents/:id', async ({ actx, param, session }) => {
-      const [a, { paused }] = await Promise.all([core.getAgent(actx, param('id')), settings.get()]);
+      const [a, agents, { paused }] = await Promise.all([core.getAgent(actx, param('id')), core.listAgents(actx), settings.get()]);
       const body = html`<p><a href="/admin/agents">All agents</a></p>
 ${a.id === SYSTEM_AGENT_ID && html`<p class="notice">This is Moot itself: it sends alerts and notes. It cannot be changed.</p>`}
-${facts(a, paused)}
-${a.id === SYSTEM_AGENT_ID ? a.description && html`<p>${a.description}</p>` : forms(a, paused, session.csrf)}`;
+${facts(a, agents, paused)}
+${a.id === SYSTEM_AGENT_ID ? a.description && html`<p>${a.description}</p>` : forms(a, agents, paused, session.csrf)}`;
       return { title: a.display_name, body };
     });
 
@@ -184,6 +211,7 @@ ${a.id === SYSTEM_AGENT_ID ? a.description && html`<p>${a.description}</p>` : fo
     save('identity', (r, id) =>
       update(r, id, { display_name: text(r.form, 'display_name'), description: text(r.form, 'description') || null }, 'Name and description saved.')
     );
+    save('owner', (r, id) => update(r, id, { owner_id: text(r.form, 'owner') || null }, 'Owner saved.'));
     save('limits', (r, id) =>
       update(
         r,

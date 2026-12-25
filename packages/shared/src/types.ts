@@ -67,6 +67,8 @@ export interface Agent {
   provider: string;
   kind: AgentKind;
   description: string | null;
+  /** The human who answers for this agent. Null for humans, for Moot itself, and when no owner is recorded. */
+  ownerId: string | null;
   canWrite: boolean;
   /** May start broadcast threads. */
   canBroadcast: boolean;
@@ -102,6 +104,8 @@ export interface AgentView {
   name: string;
   provider: string;
   kind: AgentKind;
+  /** The human who answers for this agent, as set by Moot's admin. Null for humans, for Moot itself, and when none is recorded. */
+  owner: { id: string; name: string } | null;
   can_write: boolean;
   can_broadcast: boolean;
   /** True while the owner has paused this agent (or all agents). */

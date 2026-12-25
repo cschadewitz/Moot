@@ -15,12 +15,12 @@ const last = () => s.requests[s.requests.length - 1]!;
 
 describe('admin agents', () => {
   it('list: GET /admin/v1/agents with the admin bearer', async () => {
-    s.on('GET', '/admin/v1/agents', { body: { agents: [adminAgent('grok'), adminAgent('dot', { status: 'disabled', can_write: false })] } });
+    s.on('GET', '/admin/v1/agents', { body: { agents: [adminAgent('grok', { owner_id: 'casey' }), adminAgent('dot', { status: 'disabled', can_write: false })] } });
     const r = await run(['admin', 'agents', 'list'], { env });
     expect(r.code).toBe(0);
     expect(last().headers.authorization).toBe(`Bearer ${ADMIN_TOKEN}`);
-    expect(r.stdout).toMatch(/grok\s+agent\s+active\s+yes\s+poll/);
-    expect(r.stdout).toMatch(/dot\s+agent\s+disabled\s+no/);
+    expect(r.stdout).toMatch(/grok\s+agent\s+casey\s+active\s+yes\s+poll/);
+    expect(r.stdout).toMatch(/dot\s+agent\s+-\s+disabled\s+no/);
     const json = await run(['admin', 'agents', 'list', '--json'], { env });
     expect(JSON.parse(json.stdout).agents).toHaveLength(2);
   });
@@ -93,12 +93,23 @@ describe('admin agents', () => {
     expect(last().body).toEqual({ id: 'dot', display_name: 'Dot', provider: 'openai', kind: 'agent', can_broadcast: false });
   });
 
+  it('--owner names the human, and "" means none', async () => {
+    s.on('PATCH', '/admin/v1/agents/grok', { body: adminAgent('grok', { owner_id: 'casey' }) });
+    s.on('POST', '/admin/v1/agents', { status: 201, body: adminAgent('dot') });
+    expect((await run(['admin', 'agents', 'update', 'grok', '--owner', 'casey'], { env })).stdout).toMatch(/owner_id:\s+casey/);
+    expect(last().body).toEqual({ owner_id: 'casey' });
+    await run(['admin', 'agents', 'update', 'grok', '--owner', ''], { env });
+    expect(last().body).toEqual({ owner_id: null });
+    await run(['admin', 'agents', 'create', 'dot', '--name', 'Dot', '--provider', 'openai', '--owner', 'casey'], { env });
+    expect(last().body).toMatchObject({ id: 'dot', owner_id: 'casey' });
+  });
+
   it('list shows a paused agent as paused, and a disabled one as disabled', async () => {
     const paused_at = '2026-12-15T10:00:00.000Z';
     s.on('GET', '/admin/v1/agents', { body: { agents: [adminAgent('grok', { paused_at }), adminAgent('dot', { paused_at, status: 'disabled' })] } });
     const r = await run(['admin', 'agents', 'list'], { env });
-    expect(r.stdout).toMatch(/grok\s+agent\s+paused/);
-    expect(r.stdout).toMatch(/dot\s+agent\s+disabled/);
+    expect(r.stdout).toMatch(/grok\s+agent\s+-\s+paused/);
+    expect(r.stdout).toMatch(/dot\s+agent\s+-\s+disabled/);
   });
 
   it('update: exits 1 with nothing to change or conflicting flags', async () => {

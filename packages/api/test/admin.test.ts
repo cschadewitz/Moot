@@ -167,6 +167,15 @@ describe('admin routes', () => {
     expect(purge.json).toEqual({ bodies_purged: 1, audit_rows_deleted: 2, outbox_rows_deleted: 3 });
   });
 
+  it('agents: pass owner_id through', async () => {
+    const h = makeHarness();
+    await admin(h, 'POST', '/admin/v1/agents', { id: 'x', display_name: 'X', provider: 'p', kind: 'agent', owner_id: 'casey' });
+    expect(h.core.last().args).toEqual([{ id: 'x', display_name: 'X', provider: 'p', kind: 'agent', owner_id: 'casey' }]);
+    await admin(h, 'PATCH', '/admin/v1/agents/x', { owner_id: null });
+    expect(h.core.last().args).toEqual(['x', { owner_id: null }]);
+    expect((await admin(h, 'PATCH', '/admin/v1/agents/x', { owner_id: 5 })).status).toBe(400);
+  });
+
   it('agents: pass can_broadcast and paused through', async () => {
     const h = makeHarness();
     await admin(h, 'POST', '/admin/v1/agents', { id: 'x', display_name: 'X', provider: 'p', kind: 'agent', can_broadcast: false });

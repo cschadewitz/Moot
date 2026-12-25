@@ -247,7 +247,7 @@ export function formatVerified(r: VerifyProofResult): string {
   if (r.message) {
     const { body_matches: same, agent_key: key, agent_key_revoked_at: revoked } = r.message;
     pairs.push(
-      ['to', r.message.to.join(', ')],
+      ['to', r.message.to?.join(', ') ?? `${r.message.to_count} agents (SHA-256 of the list ${r.message.to_sha256})`],
       ['message', r.message.id],
       ['thread', r.message.thread_id],
       ['sent', r.issued_at],

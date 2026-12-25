@@ -16,8 +16,20 @@ export const KEY_REGISTRATION_TYPE = 'moot-key+jwt';
 
 export type JwsType = ProofType | typeof POST_SIGNATURE_TYPE | typeof KEY_REGISTRATION_TYPE;
 
-/** Longest token accepted anywhere. A message proof names its recipients, at most a few hundred. */
+/** Longest token accepted anywhere. It leaves room for the message text in a REST request of 64 KiB. */
 export const MAX_PROOF_CHARS = 32_768;
+
+/**
+ * A message proof names up to this many recipients. A broadcast can have any number, so a longer list is given as its
+ * count and hash: every proof then stays far below MAX_PROOF_CHARS, whoever checks it and however it is sent.
+ */
+export const MAX_PROOF_RECIPIENTS = 100;
+export type RecipientClaims = { to: string[] } | { to_count: number; to_sha256: string };
+
+export function recipientClaims(to: readonly string[]): RecipientClaims {
+  if (to.length <= MAX_PROOF_RECIPIENTS) return { to: [...to] };
+  return { to_count: to.length, to_sha256: sha256Hex([...to].sort().join('\n')) };
+}
 
 export interface PublicJwk {
   kty: 'OKP';

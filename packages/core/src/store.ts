@@ -1,4 +1,4 @@
-import { decodeJws, eventIdFor, newMessageId, newThreadId, sha256Hex, type Intent, type MessageSource, type Queryable, type ThreadKind } from '@moot/shared';
+import { decodeJws, eventIdFor, newMessageId, newThreadId, recipientClaims, sha256Hex, type Intent, type MessageSource, type Queryable, type ThreadKind } from '@moot/shared';
 import { SYSTEM_AGENT_ID } from './agents.js';
 import type { MessageSigner } from './signing.js';
 import { lockSeq, utf8Bytes } from './util.js';
@@ -82,7 +82,7 @@ export async function insertMessage(tx: Queryable, m: NewMessage, sign: MessageS
     iat: Math.floor(row.created_at.getTime() / 1000),
     jti: id,
     sub: m.from,
-    to: recipients,
+    ...recipientClaims(recipients),
     thread_id: m.threadId,
     source: m.source,
     ...(m.intent !== null ? { intent: m.intent } : {}),

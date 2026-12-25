@@ -17,6 +17,9 @@ export function createApi(deps: ApiDeps): ApiModule {
   routes.post('/mcp', (c) => handleMcp(c, rt));
   routes.all('/mcp', () => mcpMethodNotAllowed());
 
+  // Public on purpose: anyone who is given a proof can check it. Short caching, so a revoked key goes away soon.
+  routes.get('/.well-known/moot-keys.json', async () => jsonResponse(200, await rt.signing.jwks(), { 'cache-control': 'public, max-age=300' }));
+
   registerRest(routes, rt);
   registerAdmin(routes, rt);
 

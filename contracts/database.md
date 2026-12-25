@@ -25,12 +25,19 @@ must never be deleted or given credentials by default.
 before it keeps working while the new one rolls out. That server does not know `messages.body_bytes` and
 `deliveries.expects_reply`: triggers fill them in when an insert leaves them out.
 
+`0010_agent_approvals.sql` is lead-owned: `agents.can_use_approvals`, and `agents.owner_version`, which a trigger counts up
+whenever `owner_id` changes, whichever server writes it. It only adds to `agents`.
+
 `0007_mention_names.sql` is lead-owned: `messages.mention_names`, written by core with `mentions`. It only adds a column
 with a default, so a server built before it keeps working.
 
 `0008_agent_owner.sql` is lead-owned: `agents.owner_id`, the human who answers for an agent ([auth.md](auth.md), "Owners").
 It gives existing agents to the only human, and to nobody when there are several or that human is disabled. A server built before it leaves the column
 NULL on agents it creates.
+
+`0009_identity.sql` is lead-owned: `signing_keys` (Moot's own, private half sealed) and `agent_keys` (public keys only), both used by core only,
+and `messages.proof` and `messages.agent_signature` ([identity.md](identity.md)). It only adds, so a server built before it keeps
+working; the messages it stores have no proof.
 
 `0005_shared_indexes.sql` is lead-owned like `0001`: shared indexes on shared tables (today
 `deliveries_woken_unread_idx` for delivery's wake-no-read monitor).
@@ -42,7 +49,7 @@ Each component may add migrations for **its own private tables** only, in its ra
 
 | Range | Component | Migration | Private tables (and indexes on shared tables) |
 |---|---|---|---|
-| `0100-0199` | core | `0100_core_maintenance.sql` | `core_maintenance` (last run of the daily purge, shared by dispatcher replicas); indexes `deliveries_pending_alert_idx`, `messages_body_created_idx` |
+| `0100-0199` | core | `0100_core_maintenance.sql`, `0101_core_approvals.sql` | `core_maintenance` (last run of the daily purge, shared by dispatcher replicas); `approvals` (one row per action an agent asked its owner to approve); indexes `deliveries_pending_alert_idx`, `messages_body_created_idx` |
 | `0200-0299` | oauth | `0200_oauth_init.sql`, `0201_oauth_token_families.sql`, `0202_oauth_client_agents.sql` | `oauth_clients`, `oauth_client_agents` (agents a client was approved for at their own address), `oauth_token_families` (one row per grant; its `revoked_at` governs every code and token of the grant), `oauth_codes`, `oauth_tokens`, `oauth_throttle_events` (DCR and CIMD-fetch rate limits, owner sign-in failures), `oauth_lockouts`. Owner sessions are signed cookies, not stored |
 | `0300-0399` | delivery | `0300_delivery_events_wake.sql` | `event_subscriptions`, `event_verifications` (24 h callback verification cache), `wake_state` (per-agent debounce, UTC-day counter, backoff, dispatcher lease) |
 | `0400-0499` | ingest | `0400_ingest_tables.sql` | `ingest_sources`, `ingest_seen` (provider delivery-id de-duplication, 7 days) |
@@ -64,7 +71,7 @@ sequences, now and by default for later ones. `schema_migrations` is read-only f
 
 ## Conventions
 
-- Text ids with prefixes (`msg_`, `thr_`, `cred_`, `sub_`, `ing_`, `mcl_`), generated with `@moot/shared` helpers.
+- Text ids with prefixes (`msg_`, `thr_`, `cred_`, `apr_`, `sub_`, `ing_`, `mcl_`), generated with `@moot/shared` helpers.
 - `seq` (bigserial) is the only global ordering and the read cursor. pg returns int8 as JS number (`@moot/db` sets the parser).
 - Message bodies are purged (set NULL, `body_purged_at` set) after `MOOT_RETENTION_BODY_DAYS` (30). A purged message reads back
   with `body: ""` and is otherwise unchanged. Audit rows are deleted after `MOOT_RETENTION_AUDIT_DAYS` (180).

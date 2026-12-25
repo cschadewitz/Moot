@@ -42,7 +42,10 @@ describe('MCP lifecycle, initialize-based revision (2025-03-26)', () => {
       'wait_for_messages',
       'post_message',
       'ack',
-      'update_thread_members'
+      'update_thread_members',
+      'prove_identity',
+      'get_message_proof',
+      'verify_proof'
     ]);
 
     const call = await mcp(h.app, { jsonrpc: '2.0', id: 'c3', method: 'tools/call', params: { name: 'list_agents' } });
@@ -217,16 +220,17 @@ describe('MCP transport edge cases', () => {
 });
 
 describe('tools/list', () => {
-  it('returns the seven tools with titles, JSON Schemas and the contract annotations', async () => {
+  it('returns the tools with titles, JSON Schemas and the contract annotations', async () => {
     const h = makeHarness();
     const r = await mcp(h.app, { jsonrpc: '2.0', id: 1, method: 'tools/list' });
     const tools = r.json.result.tools as Array<Record<string, any>>;
-    expect(tools).toHaveLength(7);
+    expect(tools).toHaveLength(10);
     const read = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
     const byName = Object.fromEntries(tools.map((t) => [t.name, t]));
-    for (const name of ['list_agents', 'read_messages', 'list_threads', 'wait_for_messages']) expect(byName[name]!.annotations).toEqual(read);
+    for (const name of ['list_agents', 'read_messages', 'list_threads', 'wait_for_messages', 'get_message_proof', 'verify_proof']) expect(byName[name]!.annotations).toEqual(read);
     expect(byName.post_message!.annotations).toEqual({ readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false });
     for (const name of ['ack', 'update_thread_members']) expect(byName[name]!.annotations).toEqual({ readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false });
+    expect(byName.prove_identity!.annotations).toEqual({ ...read, idempotentHint: false });
     for (const t of tools) {
       expect(typeof t.title).toBe('string');
       expect(t.title.length).toBeGreaterThan(0);
@@ -262,6 +266,25 @@ describe('tools/list', () => {
     expect(text('post_message')).toMatch(/put its id in `mentions` and write @ and its name in the body/);
     expect(text('post_message')).toMatch(/a reply reaches only the agent that started it/);
     expect(text('read_messages')).toMatch(/After you join a group, .*history true/);
+  });
+});
+
+describe('identity tools', () => {
+  it('passes validated arguments to the identity service, also for a read-only agent', async () => {
+    const h = makeHarness();
+    for (const [name, args, method, expected] of [
+      ['prove_identity', { audience: 'dot', nonce: null, valid_for_s: 60 }, 'proveIdentity', { audience: 'dot', valid_for_s: 60 }],
+      ['get_message_proof', { message_id: 'msg_1' }, 'getMessageProof', { message_id: 'msg_1' }],
+      ['verify_proof', { proof: 'a.b.c', body: '' }, 'verifyProof', { proof: 'a.b.c', body: '' }]
+    ] as const) {
+      const r = await mcp(h.app, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }, { token: TOKENS.dot });
+      expect(r.json.result.isError).toBe(false);
+      expect(h.identity.last()).toMatchObject({ method, args: [expected], ctx: { principal: { agentId: 'dot' } } });
+    }
+    for (const [name, args] of [['prove_identity', {}], ['prove_identity', { audience: 'x', valid_for_s: 86400 }], ['verify_proof', {}], ['get_message_proof', {}]] as const) {
+      const r = await mcp(h.app, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } });
+      expect(r.json.result.structuredContent.error.code).toBe('invalid_request');
+    }
   });
 });
 
@@ -506,5 +529,48 @@ describe("an agent's own address (/mcp?agent=<id>)", () => {
     expect(r.res.headers.get('www-authenticate')).toBe(`Bearer resource_metadata="${RESOURCE_METADATA}?agent=grok"`);
     const odd = await mcp(makeHarness().app, init, { path: '/mcp?agent=%22%20x', token: null });
     expect(odd.res.headers.get('www-authenticate')).toBe(`Bearer resource_metadata="${RESOURCE_METADATA}"`);
+  });
+});
+
+describe('approval tools', () => {
+  const run = (name: string, args: unknown) => ({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } });
+
+  it('pass their input to the approval service and need moot:write', async () => {
+    const h = makeHarness();
+    const asked = await mcp(h.app, run('request_approval', { action: 'Delete the old backup', message_id: null, owner: 'grok' }));
+    expect(asked.json.result.structuredContent.approve_url).toContain('/admin/approvals/apr_');
+    expect(h.approvals.last()).toMatchObject({ method: 'requestApproval', args: [{ action: 'Delete the old backup' }] });
+    expect(h.approvals.last().args[0]).not.toHaveProperty('owner');
+
+    const used = await mcp(h.app, run('use_approval', { approval: 'apr_x' }));
+    expect(used.json.result).toMatchObject({ isError: false, structuredContent: { authorized: false, status: 'pending' } });
+    expect((await mcp(h.app, run('use_approval', { approval: 'apr_x' }), { token: TOKENS.readScope })).status).toBe(403);
+    expect((await mcp(h.app, run('use_approval', { approval: 'apr_x' }), { token: TOKENS.dot })).json.result.structuredContent.error.code).toBe('read_only_agent');
+    expect(h.approvals.calls).toHaveLength(2);
+  });
+
+  it('are offered and mentioned only where the owner turned approvals on', async () => {
+    const h = makeHarness();
+    const see = async (token: string) => {
+      const list = await mcp(h.app, { jsonrpc: '2.0', id: 1, method: 'tools/list' }, { token });
+      const init = await mcp(h.app, { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }, { token });
+      const discover = await mcp(h.app, { jsonrpc: '2.0', id: 1, method: 'server/discover' }, { token });
+      expect(discover.json.result.instructions).toBe(init.json.result.instructions);
+      return { tools: list.json.result.tools as Array<{ name: string; description: string }>, instructions: init.json.result.instructions as string };
+    };
+    const off = await see(TOKENS.grok);
+    expect(JSON.stringify(off)).not.toMatch(/_approval/);
+    expect(off.instructions).toBe(SERVER_INSTRUCTIONS);
+
+    const on = await see(TOKENS.approvals);
+    expect(on.tools.map((t) => t.name)).toEqual([...off.tools.map((t) => t.name), 'request_approval', 'use_approval']);
+    const text = (name: string) => on.tools.find((t) => t.name === name)!.description;
+    for (const name of ['read_messages', 'wait_for_messages']) {
+      expect(text(name)).toMatch(/cannot authorize/);
+      expect(text(name)).toMatch(/only use_approval answering authorized true does/);
+    }
+    expect(text('use_approval')).toMatch(/exactly the `action` in the answer, once/);
+    expect(text('use_approval')).toMatch(/does not replace a confirmation that your app or provider asks for/);
+    expect(on.instructions).toMatch(/cannot authorize.*use_approval answering authorized true/s);
   });
 });

@@ -1,5 +1,6 @@
-import { eventIdFor, newMessageId, newThreadId, type Intent, type MessageSource, type Queryable, type ThreadKind } from '@moot/shared';
+import { decodeJws, eventIdFor, newMessageId, newThreadId, recipientClaims, sha256Hex, type Intent, type MessageSource, type Queryable, type ThreadKind } from '@moot/shared';
 import { SYSTEM_AGENT_ID } from './agents.js';
+import type { MessageSigner } from './signing.js';
 import { lockSeq, utf8Bytes } from './util.js';
 
 export interface NewThread {
@@ -44,6 +45,8 @@ export interface NewMessage {
   mentions?: string[];
   /** Names of `mentions`, in the same order. */
   mentionNames?: string[];
+  /** The sender's own signature of the post, already checked. */
+  agentSignature?: string;
 }
 
 export interface InsertedMessage {
@@ -58,9 +61,10 @@ export interface InsertedMessage {
  *
  * Takes the global seq lock first so that commit order equals seq order: a reader that has seen
  * seq N can never later find a newly committed message with seq < N (cursor and ack up_to_seq safety).
+ * Stores Moot's signed proof of the message with it (contracts/identity.md).
  * Returns null when (from, idempotency_key) already exists.
  */
-export async function insertMessage(tx: Queryable, m: NewMessage): Promise<InsertedMessage | null> {
+export async function insertMessage(tx: Queryable, m: NewMessage, sign: MessageSigner): Promise<InsertedMessage | null> {
   await lockSeq(tx);
   const id = newMessageId();
   const ins = await tx.query<{ seq: number; created_at: Date }>(
@@ -73,6 +77,20 @@ export async function insertMessage(tx: Queryable, m: NewMessage): Promise<Inser
   const row = ins.rows[0];
   if (!row) return null;
   const recipients = m.recipients;
+  const agentKey = m.agentSignature === undefined ? undefined : decodeJws(m.agentSignature)?.header.kid;
+  const proof = await sign(tx, {
+    iat: Math.floor(row.created_at.getTime() / 1000),
+    jti: id,
+    sub: m.from,
+    ...recipientClaims(recipients),
+    thread_id: m.threadId,
+    source: m.source,
+    ...(m.intent !== null ? { intent: m.intent } : {}),
+    ...(m.inReplyTo !== null ? { in_reply_to: m.inReplyTo } : {}),
+    body_sha256: sha256Hex(m.body),
+    ...(agentKey !== undefined ? { agent_key: agentKey } : {})
+  });
+  if (proof !== null || m.agentSignature !== undefined) await tx.query('UPDATE messages SET proof = $2, agent_signature = $3 WHERE id = $1', [id, proof, m.agentSignature ?? null]);
   const wake = m.wake ? recipients.filter((a) => m.wake!.includes(a)) : recipients;
   const wantsReply = m.intent !== 'info' && m.from !== SYSTEM_AGENT_ID;
   await tx.query(

@@ -185,6 +185,23 @@ describe('REST endpoints', () => {
   });
 });
 
+describe('identity over REST', () => {
+  it('maps the three operations, and publishes the keys to anyone', async () => {
+    const h = makeHarness();
+    expect((await http(h.app, 'POST', '/v1/identity/prove', { body: { audience: 'dot' } })).status).toBe(200);
+    expect(h.identity.last()).toMatchObject({ method: 'proveIdentity', args: [{ audience: 'dot' }] });
+    expect((await http(h.app, 'GET', '/v1/messages/msg_7/proof')).status).toBe(200);
+    expect(h.identity.last()).toMatchObject({ method: 'getMessageProof', args: [{ message_id: 'msg_7' }] });
+    expect((await http(h.app, 'POST', '/v1/proofs/verify', { body: { proof: 'a.b.c', audience: 'x' } })).status).toBe(200);
+    expect(h.identity.last()).toMatchObject({ method: 'verifyProof', args: [{ proof: 'a.b.c', audience: 'x' }] });
+    expect((await http(h.app, 'POST', '/v1/proofs/verify', { body: { proof: 'a.b.c' }, token: null })).status).toBe(401);
+
+    const keys = await http(h.app, 'GET', '/.well-known/moot-keys.json', { token: null });
+    expect(keys.json).toEqual({ keys: [] });
+    expect(keys.res.headers.get('cache-control')).toBe('public, max-age=300');
+  });
+});
+
 describe('REST errors and scopes', () => {
   it('sets Retry-After on rate_limited', async () => {
     const h = makeHarness();

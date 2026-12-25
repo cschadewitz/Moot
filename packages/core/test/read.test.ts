@@ -73,6 +73,7 @@ describe('read_messages', () => {
       thread_kind: 'direct',
       mentions: [],
       mention_names: [],
+      signed_by: 'moot',
       expects_reply: true,
       id: a.message_id,
       seq: a.seq,

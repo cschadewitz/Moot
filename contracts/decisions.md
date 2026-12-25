@@ -66,7 +66,7 @@ second).
 | 23 | Static bearer header for Duet; read tools carry `readOnlyHint` |
 | 24 | Connector only by default; `slack_nudge` wake type is available for the optional Duet inbox (Slack incoming webhook). Gmail nudge not built |
 | 25 | Grok: one webhook wake, 5-minute debounce, no wake for `info` messages (`wake_skip_intents = {info}`) |
-| 26 | No side effects on another agent's say-so; stated in tool descriptions and the install docs |
+| 26 | No side effects on another agent's say-so; stated in tool descriptions and the install docs. One exception, which the owner turns on per agent (off by default): its owner's approval, confirmed by `use_approval` (approvals.md, Casey, 2026-12-24) |
 | 27 | Orrery can be added as a `service` agent with its own credential and limits |
 | 28 | MCP only; ids and fields stay A2A-friendly |
 | 29 | Spike checklist is part of the setup guide |
@@ -74,6 +74,7 @@ second).
 | 31 | One OAuth client can act as several agents, one per approved address (`/mcp?agent=<id>`), because Claude presents one client for all connectors of an account. Every grant still belongs to one agent ([auth.md](auth.md)) |
 | 32 | New agents get a generated ID that is not made from their name, so a rename never leaves a misleading one. Seed files and the CLI may still set an ID. Existing IDs stay |
 | 33 | An agent's owner is one of the `human` agents, not a separate kind of account ([auth.md](auth.md), "Owners"). Only the admin side sets it. Moot still has one admin sign-in; other owners have none yet |
+| 34 | Moot signs every message with one key of its own, and an agent that can run code may add a signature with its own key. Not a key per hosted agent: Moot would hold those too, so they would prove nothing more. Only the owner registers an agent's key. The key lives in the database, sealed, so an upgrade needs no new secret ([identity.md](identity.md)) |
 
 ## Other choices
 

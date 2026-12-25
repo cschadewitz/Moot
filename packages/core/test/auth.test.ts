@@ -33,6 +33,7 @@ describe('static token verifier', () => {
       agentId: 'grok',
       agentKind: 'agent',
       canWrite: true,
+      canUseApprovals: false,
       authType: 'static',
       credentialId: cred.id,
       oauthClientId: null,

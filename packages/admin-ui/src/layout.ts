@@ -3,9 +3,11 @@ import { html, type Html } from './html.js';
 /** Main navigation, in order. A page's `nav` names its entry. */
 export const NAV = [
   { id: 'agents', href: '/admin/agents', label: 'Agents' },
+  { id: 'approvals', href: '/admin/approvals', label: 'Approvals' },
   { id: 'threads', href: '/admin/threads', label: 'Threads' },
   { id: 'stats', href: '/admin/stats', label: 'Stats' },
   { id: 'health', href: '/admin/health', label: 'Health' },
+  { id: 'keys', href: '/admin/keys', label: 'Keys' },
   { id: 'settings', href: '/admin/settings', label: 'Settings' },
   { id: 'changes', href: '/admin/changes', label: 'Change log' }
 ] as const;

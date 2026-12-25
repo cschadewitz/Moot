@@ -2,6 +2,7 @@
  * The `moot` command. `runCli(argv, io)` builds a fresh commander program per call, runs it and returns the
  * exit code (contracts/config.md): 0 ok, 1 usage, 2 HTTP/API error, 3 network error.
  */
+import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { Command, CommanderError, InvalidArgumentError, Option } from 'commander';
 import type { AdminListThreadsQuery, CreateAgentInput, Intent, PostMessageInput, Scope, ThreadKind, UpdateAgentInput, WakeConfigInput } from '@moot/shared';
@@ -14,6 +15,7 @@ import { EXIT, MootApiError, MootNetworkError, UsageError } from './errors.js';
 import * as fmt from './format.js';
 import { isRecord } from './http.js';
 import { formatEnvSecrets, generateEnvSecrets } from './secrets.js';
+import { createKeyFile, keyRegistration, readKeyFile, signPost } from './signing-key.js';
 import { VERSION } from './version.js';
 
 export interface CliIo {
@@ -116,6 +118,15 @@ const stripTrailingNewlines = (s: string): string => s.replace(/(\r?\n)+$/, '');
 // ---------------------------------------------------------------------------
 // runCli
 // ---------------------------------------------------------------------------
+
+/**
+ * `revoke <fingerprint>`: a fingerprint is random base64url, so one in 64 starts with "-" and would be read as an
+ * option. Such a one is moved to the end, behind "--".
+ */
+function dashedKeyLast(argv: readonly string[]): string[] {
+  const i = argv.findIndex((a, n) => /^-[A-Za-z0-9_-]{42}$/.test(a) && argv[n - 1] === 'revoke');
+  return i < 0 ? [...argv] : [...argv.slice(0, i), ...argv.slice(i + 1), '--', argv[i]!];
+}
 
 export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<number> {
   const stdout = io.stdout ?? process.stdout;
@@ -276,10 +287,11 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
     .addOption(new Option('--intent <intent>', 'message intent').choices(INTENT_VALUES))
     .option('--reply-to <message-id>', 'the message this replies to (intent defaults to reply)')
     .option('--idempotency-key <key>', 'posting again with the same key returns the original message')
+    .option('--sign-with <file>', 'sign with your own key, made by "moot key create" (default: the file in MOOT_SIGNING_KEY, if set)')
     .action(
       async (
         bodyParts: string[],
-        o: { to?: string[]; thread?: string; kind?: ThreadKind; subject?: string; intent?: Intent; replyTo?: string; idempotencyKey?: string },
+        o: { to?: string[]; thread?: string; kind?: ThreadKind; subject?: string; intent?: Intent; replyTo?: string; idempotencyKey?: string; signWith?: string },
         cmd: Command
       ) => {
         const g = globals(cmd);
@@ -300,7 +312,14 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
         if (o.intent !== undefined) input.intent = o.intent;
         if (o.replyTo !== undefined) input.in_reply_to = o.replyTo;
         if (o.idempotencyKey !== undefined) input.idempotency_key = o.idempotencyKey;
-        const r = await participant(g).postMessage(input);
+        const client = participant(g);
+        const keyFile = o.signWith ?? env.MOOT_SIGNING_KEY;
+        if (keyFile) {
+          const key = readKeyFile(keyFile, (m) => err(`warning: ${m}`));
+          input.idempotency_key ??= randomUUID();
+          input.signature = await signPost(key, (await client.me()).agent_id, client.baseUrl, input);
+        }
+        const r = await client.postMessage(input);
         print(g, r, () => fmt.formatPosted(r));
       }
     );
@@ -327,6 +346,59 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
       if (!o.add?.length && !o.remove?.length) throw new UsageError('give --add, --remove, or both');
       const r = await participant(g).updateThreadMembers({ thread_id: threadId, add: o.add, remove: o.remove });
       print(g, r, () => fmt.formatMembers(r));
+    });
+
+  // Identity
+  sub(program, 'prove', 'Get a signed statement of who you are, to show to somebody else (POST /v1/identity/prove)', PARTICIPANT)
+    .requiredOption('--audience <who>', 'who will check it: an agent id, or the name or URL of a service')
+    .option('--nonce <value>', 'a value the other side gave you')
+    .option('--valid-for <seconds>', 'how long it holds (60 to 3600, default 600)', intOpt(60, 3600))
+    .action(async (o: { audience: string; nonce?: string; validFor?: number }, cmd: Command) => {
+      const g = globals(cmd);
+      const r = await participant(g).proveIdentity({ audience: o.audience, nonce: o.nonce, valid_for_s: o.validFor });
+      print(g, r, () => `${fmt.clean(r.proof)}\n`);
+      if (!g.json) err(`valid until ${fmt.clean(r.expires_at)}; public keys: ${fmt.clean(r.keys_url)}`);
+    });
+  sub(program, 'proof', 'Get the signed proof of a message (GET /v1/messages/:id/proof)', PARTICIPANT)
+    .argument('<message-id>', 'a message you sent or can read')
+    .action(async (id: string, _o, cmd: Command) => {
+      const g = globals(cmd);
+      const r = await participant(g).getMessageProof({ message_id: id });
+      print(g, r, () => `${fmt.clean(r.proof)}\n`);
+    });
+  let failedCheck = false;
+  sub(program, 'verify', 'Check a message proof or a statement of identity; exits with 2 when it is not valid (POST /v1/proofs/verify)', PARTICIPANT)
+    .argument('<proof>', 'the proof, or - to read it from stdin')
+    .option('--body <text>', 'message proof: also check that this is exactly the text that was sent')
+    .option('--audience <who>', 'identity statement: who it was made for (default: you)')
+    .action(async (proof: string, o: { body?: string; audience?: string }, cmd: Command) => {
+      const g = globals(cmd);
+      const text = (proof === '-' ? await stdinOnce('the proof') : proof).trim();
+      const r = await participant(g).verifyProof({ proof: text, body: o.body, audience: o.audience });
+      print(g, r, () => fmt.formatVerified(r));
+      failedCheck = !r.valid || r.message?.body_matches === false;
+    });
+  const keyCmd = sub(program, 'key', 'Sign your messages with a key that only you have', PARTICIPANT);
+  const printRegistration = async (g: Globals, client: MootClient, key: Awaited<ReturnType<typeof createKeyFile>>, agentId: string): Promise<void> => {
+    const registration = await keyRegistration(key, agentId, client.baseUrl);
+    print(g, { registration }, () => `${registration}\n`);
+    err('Give this registration to the owner, who adds it on the Keys page or with "moot admin keys add". It holds for 7 days and is not secret. The key file is: never share it.');
+  };
+  sub(keyCmd, 'create', 'Make a key file and print the registration for the owner', PARTICIPANT)
+    .requiredOption('--out <file>', 'where to keep the private key; must not exist yet')
+    .action(async (o: { out: string }, cmd: Command) => {
+      const g = globals(cmd);
+      const client = participant(g);
+      const { agent_id } = await client.me();
+      await printRegistration(g, client, await createKeyFile(o.out), agent_id);
+    });
+  sub(keyCmd, 'register', 'Print a new registration for a key you already have', PARTICIPANT)
+    .requiredOption('--key <file>', 'the key file')
+    .action(async (o: { key: string }, cmd: Command) => {
+      const g = globals(cmd);
+      const client = participant(g);
+      const key = readKeyFile(o.key, (m) => err(`warning: ${m}`));
+      await printRegistration(g, client, key, (await client.me()).agent_id);
     });
 
   // Admin commands --------------------------------------------------------------
@@ -520,6 +592,51 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
       const g = globals(cmd);
       const r = await admin(g).revokeCredential(id);
       print(g, r, () => `Revoked ${fmt.clean(r.id)}\n${fmt.formatCredential(r)}`);
+    });
+
+  // admin keys
+  const keysCmd = sub(adminCmd, 'keys', "Manage agents' own signing keys", ADMIN);
+  sub(keysCmd, 'list', 'List the keys, optionally of one agent', ADMIN)
+    .argument('[agent]', 'agent id')
+    .action(async (agent: string | undefined, _o, cmd: Command) => {
+      const g = globals(cmd);
+      const r = await admin(g).listAgentKeys(agent);
+      print(g, r, () => fmt.formatAgentKeys(r.keys));
+    });
+  sub(keysCmd, 'add', 'Add a key to an agent', ADMIN)
+    .argument('<agent>', 'agent id')
+    .argument('<registration>', 'what "moot key create" printed, or - to read it from stdin')
+    .option('--label <label>', 'label, e.g. the computer the key is on')
+    .action(async (agent: string, registration: string, o: { label?: string }, cmd: Command) => {
+      const g = globals(cmd);
+      const text = (registration === '-' ? await stdinOnce('the registration') : registration).trim();
+      const r = await admin(g).addAgentKey(agent, { registration: text, ...(o.label !== undefined ? { label: o.label } : {}) });
+      print(g, r, () => fmt.formatAgentKeys([r]));
+    });
+  sub(keysCmd, 'revoke', 'Refuse new messages signed with a key (cannot be undone)', ADMIN)
+    .argument('<fingerprint>', 'the key, as shown by list')
+    .action(async (kid: string, _o, cmd: Command) => {
+      const g = globals(cmd);
+      const r = await admin(g).revokeAgentKey(kid);
+      print(g, r, () => fmt.formatAgentKeys([r]));
+    });
+  const signingCmd = sub(adminCmd, 'signing-keys', "Manage the key Moot signs with", ADMIN);
+  sub(signingCmd, 'list', 'List the signing keys, newest first', ADMIN).action(async (_o, cmd: Command) => {
+    const g = globals(cmd);
+    const r = await admin(g).listSigningKeys();
+    print(g, r, () => fmt.formatSigningKeys(r.keys));
+  });
+  sub(signingCmd, 'rotate', 'Make a new signing key; what the old one signed stays valid', ADMIN).action(async (_o, cmd: Command) => {
+    const g = globals(cmd);
+    const r = await admin(g).rotateSigningKey();
+    print(g, r, () => fmt.formatSigningKeys([r]));
+  });
+  sub(signingCmd, 'revoke', 'Make everything a key signed invalid (cannot be undone)', ADMIN)
+    .argument('<fingerprint>', 'the key, as shown by list')
+    .action(async (kid: string, _o, cmd: Command) => {
+      const g = globals(cmd);
+      const r = await admin(g).revokeSigningKey(kid);
+      print(g, r, () => fmt.formatSigningKeys([r]));
     });
 
   // admin oauth
@@ -794,8 +911,8 @@ export async function runCli(argv: readonly string[], io: CliIo = {}): Promise<n
   // -------------------------------------------------------------------------
 
   try {
-    await program.parseAsync([...argv], { from: 'user' });
-    return EXIT.ok;
+    await program.parseAsync(dashedKeyLast(argv), { from: 'user' });
+    return failedCheck ? EXIT.api : EXIT.ok;
   } catch (e) {
     return reportError(e, err);
   }

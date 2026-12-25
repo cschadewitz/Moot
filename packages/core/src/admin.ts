@@ -47,6 +47,8 @@ import { changeMembers, parseMemberChange } from './groups.js';
 import type { MaintenanceModule } from './maintenance.js';
 import type { CoreMessages } from './messages.js';
 import { defaultOwnerId, lockActiveHuman, listAllThreads, postAsOwner } from './owner.js';
+import type { MessageSigner } from './signing.js';
+import { SIGNED_BY } from './identity.js';
 import { loadThreadView } from './threads.js';
 import { asInput, invalid, iso, isoReq, isPlainObject, lockAgentNames, optBool, optClampedInt, optInt, optString } from './util.js';
 
@@ -143,7 +145,8 @@ export function createCoreAdmin(
   audit: AuditLog,
   maintenance: MaintenanceModule,
   messages: CoreMessages,
-  settings: SettingsService
+  settings: SettingsService,
+  sign: MessageSigner
 ): CoreAdmin {
   const box = createSecretBox(config.encryptionKey);
 
@@ -201,6 +204,7 @@ export function createCoreAdmin(
       field('owner_id', (r) => r.owner_id),
       field('can_write', (r) => r.can_write),
       field('can_broadcast', (r) => r.can_broadcast),
+      field('can_use_approvals', (r) => r.can_use_approvals),
       field('status', (r) => r.status),
       field('paused', (r) => r.paused_at !== null),
       field('limits.posts_per_hour', (r) => r.posts_per_hour),
@@ -450,6 +454,10 @@ export function createCoreAdmin(
         if (o.owner_id !== undefined && o.owner_id !== current.owner_id) set('owner_id', await requireOwner(tx, current.kind, o.owner_id));
         if (o.can_write !== undefined) set('can_write', requireBool(o.can_write, 'can_write'));
         if (o.can_broadcast !== undefined) set('can_broadcast', requireBool(o.can_broadcast, 'can_broadcast'));
+        if (o.can_use_approvals !== undefined) {
+          if (current.kind === 'human') throw invalid('Only agents and services ask for approvals');
+          set('can_use_approvals', requireBool(o.can_use_approvals, 'can_use_approvals'));
+        }
         if (o.status !== undefined) {
           if (typeof o.status !== 'string' || !(STATUSES as readonly string[]).includes(o.status)) throw invalid('status must be active or disabled');
           set('status', o.status);
@@ -619,11 +627,11 @@ export function createCoreAdmin(
       return listAllThreads(db, q);
     },
     async postAsOwner(ctx, input) {
-      return postAsOwner({ db, messages, settings, joinedGroup: (threadId) => record(ctx, 'threads.members', threadId) }, ctx, input);
+      return postAsOwner({ db, messages, settings, sign, joinedGroup: (threadId) => record(ctx, 'threads.members', threadId) }, ctx, input);
     },
     async updateThreadMembers(ctx: AdminContext, input: UpdateThreadMembersInput): Promise<UpdateThreadMembersResult> {
       const change = parseMemberChange(input);
-      const result = await db.transaction((tx) => changeMembers(tx, change, null));
+      const result = await db.transaction((tx) => changeMembers(tx, change, null, sign));
       await record(ctx, 'threads.members', result.thread_id);
       return result;
     },
@@ -644,8 +652,9 @@ export function createCoreAdmin(
         source: MessageSource;
         mentions: string[];
         mention_names: string[];
+        signed_by: 'agent' | 'moot' | null;
       }>(
-        `SELECT id, seq, thread_id, from_agent, body, intent, in_reply_to, hop, created_at, source, mentions, mention_names
+        `SELECT id, seq, thread_id, from_agent, body, intent, in_reply_to, hop, created_at, source, mentions, mention_names, ${SIGNED_BY}
            FROM messages WHERE thread_id = $1 ORDER BY seq ASC`,
         [threadId]
       );
@@ -675,6 +684,7 @@ export function createCoreAdmin(
           thread_kind: thread.kind,
           mentions: x.mentions,
           mention_names: x.mention_names,
+          signed_by: x.signed_by,
           expects_reply: recipients.some((r) => r.expects_reply),
           recipients
         };

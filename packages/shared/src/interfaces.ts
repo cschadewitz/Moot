@@ -4,22 +4,30 @@
  */
 import type { MootSettings, SettingKey, SettingsChange, SettingView } from './settings.js';
 import type { Queryable } from './db.js';
+import type { JwkSet, ProofType } from './proofs.js';
 import type {
   AckInput,
   AckResult,
+  ApprovalStatus,
   Agent,
   AuditEntry,
+  GetMessageProofInput,
   Intent,
   ListAgentsResult,
   ListThreadsInput,
   ListThreadsResult,
+  MessageProofResult,
   MessageView,
   NotificationKind,
   PostMessageInput,
   PostMessageResult,
   Principal,
+  ProveIdentityInput,
+  ProveIdentityResult,
   ReadMessagesInput,
   ReadMessagesResult,
+  RequestApprovalInput,
+  RequestApprovalResult,
   RequestContext,
   Scope,
   ThreadKind,
@@ -27,6 +35,10 @@ import type {
   ThreadView,
   UpdateThreadMembersInput,
   UpdateThreadMembersResult,
+  UseApprovalInput,
+  UseApprovalResult,
+  VerifyProofInput,
+  VerifyProofResult,
   WaitForMessagesInput,
   WakeType,
   AgentKind,
@@ -64,6 +76,31 @@ export interface AgentDirectory {
   touchLastSeen(agentId: string, at?: Date): Promise<void>;
 }
 
+export type VerifyFailure =
+  | 'malformed'
+  | 'wrong_type'
+  | 'unknown_key'
+  | 'revoked_key'
+  | 'bad_signature'
+  | 'wrong_issuer'
+  | 'not_yet_valid'
+  | 'expired';
+export type VerifyResult = { ok: true; kid: string; claims: Record<string, unknown> } | { ok: false; reason: VerifyFailure };
+
+/** Statements signed with Moot's own key (implemented by @moot/core; contracts/identity.md). */
+export interface SigningService {
+  /**
+   * Adds `iss`. The caller gives `iat` (seconds), and `exp` when the statement ends.
+   * When the statement is stored, `tx` must be the transaction that stores it: the key cannot be rotated or revoked
+   * until that ends.
+   */
+  sign(typ: ProofType, claims: Record<string, unknown> & { iat: number }, tx?: Queryable): Promise<{ token: string; kid: string }>;
+  /** Checks the type, signature, key, issuer and times. Never throws because of what the token holds. */
+  verify(typ: ProofType, token: unknown, now?: Date): Promise<VerifyResult>;
+  /** The public keys to publish: every key except revoked ones. */
+  jwks(): Promise<JwkSet>;
+}
+
 /** Resolves a bearer token to a principal. Implemented by core (static moot_sk_) and oauth (moot_at_). */
 export interface TokenVerifier {
   /** True if this verifier owns tokens of this shape (prefix check only). */
@@ -94,6 +131,24 @@ export interface MessageService {
    * creator or a human may remove others. Adding posts a short note from `moot` that wakes nobody.
    */
   updateThreadMembers(ctx: RequestContext, input: UpdateThreadMembersInput): Promise<UpdateThreadMembersResult>;
+}
+
+/** Owner approvals, the agents' side (implemented by @moot/core). See contracts/approvals.md. */
+export interface ApprovalService {
+  /** Ask the caller's owner to approve one action. The same open request is returned when asked again. */
+  requestApproval(ctx: RequestContext, input: RequestApprovalInput): Promise<RequestApprovalResult>;
+  /** Check an approval of the caller's own request and spend it. */
+  useApproval(ctx: RequestContext, input: UseApprovalInput): Promise<UseApprovalResult>;
+}
+
+/** Proof of who is who, for agents (implemented by @moot/core; contracts/identity.md). Throws MootError. */
+export interface IdentityService {
+  /** A short-lived signed statement of who the caller is, for the audience it names. */
+  proveIdentity(ctx: RequestContext, input: ProveIdentityInput): Promise<ProveIdentityResult>;
+  /** The signed proof of a message the caller can read. */
+  getMessageProof(ctx: RequestContext, input: GetMessageProofInput): Promise<MessageProofResult>;
+  /** Checks a message proof or an identity statement. A bad one is an answer (`valid: false`), not an error. */
+  verifyProof(ctx: RequestContext, input: VerifyProofInput): Promise<VerifyProofResult>;
 }
 
 /** Runtime settings (implemented by @moot/core). See contracts/settings.md. */
@@ -160,6 +215,8 @@ export interface AdminAgentView {
   owner_id: string | null;
   can_write: boolean;
   can_broadcast: boolean;
+  /** May ask its owner for approvals through Moot (contracts/approvals.md). */
+  can_use_approvals: boolean;
   status: AgentStatus;
   paused_at: string | null;
   wake: {
@@ -213,6 +270,7 @@ export interface UpdateAgentInput {
   owner_id?: string | null;
   can_write?: boolean;
   can_broadcast?: boolean;
+  can_use_approvals?: boolean;
   status?: AgentStatus;
   /** true pauses the agent, false resumes it. */
   paused?: boolean;
@@ -287,6 +345,36 @@ export interface OwnerPostInput {
   idempotency_key?: string;
 }
 
+export interface ApprovalView {
+  id: string;
+  /** The agent that asked, and the only one that can use the approval. */
+  agent: { id: string; name: string };
+  owner: { id: string; name: string };
+  action: string;
+  /** The message that asked for the action, from Moot's records. */
+  asked_in: { message_id: string; thread_id: string; from: { id: string; name: string } } | null;
+  status: ApprovalStatus;
+  created_at: string;
+  expires_at: string;
+  decided_at: string | null;
+  used_at: string | null;
+  /** The signed approval to pass on, while it can be used. */
+  token: string | null;
+}
+
+/**
+ * The owner's side. Deciding needs an owner sign-in (AdminContext.actor "owner:..."): never expose it to the admin
+ * token or to an agent's credential.
+ */
+export interface ApprovalAdmin {
+  /** Newest first. `open`: undecided, or approved and not used yet. */
+  list(ctx: AdminContext, q: { open: boolean; limit?: number }): Promise<ApprovalView[]>;
+  get(ctx: AdminContext, id: string): Promise<ApprovalView>;
+  decide(ctx: AdminContext, id: string, decision: 'approve' | 'deny'): Promise<ApprovalView>;
+  /** Take back an approval that has not been used. */
+  withdraw(ctx: AdminContext, id: string): Promise<ApprovalView>;
+}
+
 export interface CoreAdmin {
   /** Every thread, newest activity first. */
   listThreads(ctx: AdminContext, q: AdminListThreadsQuery): Promise<{ threads: ThreadView[]; next_cursor: string | null }>;
@@ -311,6 +399,37 @@ export interface CoreAdmin {
   getThread(ctx: AdminContext, threadId: string): Promise<AdminThreadDetail>;
   setThreadStatus(ctx: AdminContext, threadId: string, status: 'open' | 'closed', reason?: string): Promise<ThreadView>;
   purge(ctx: AdminContext): Promise<PurgeResult>;
+}
+
+export interface SigningKeyInfo {
+  kid: string;
+  status: 'active' | 'retired' | 'revoked';
+  created_at: string;
+  retired_at: string | null;
+  revoked_at: string | null;
+}
+export interface AgentKeyInfo {
+  /** RFC 7638 thumbprint: the key's fingerprint. */
+  kid: string;
+  agent_id: string;
+  label: string | null;
+  created_at: string;
+  revoked_at: string | null;
+}
+
+/** The owner's side of the keys (implemented by @moot/core; contracts/identity.md). */
+export interface KeyAdmin {
+  /** Newest first. */
+  listSigningKeys(ctx: AdminContext): Promise<SigningKeyInfo[]>;
+  /** Make a new signing key. What the old one signed stays valid. Returns the new key. */
+  rotateSigningKey(ctx: AdminContext): Promise<SigningKeyInfo>;
+  /** Make everything a key signed invalid. Revoking the active key also makes a new one. Cannot be undone. */
+  revokeSigningKey(ctx: AdminContext, kid: string): Promise<SigningKeyInfo>;
+  listAgentKeys(ctx: AdminContext, agentId?: string): Promise<AgentKeyInfo[]>;
+  /** `registration` is what `moot key create` prints: it proves the agent has the private key. */
+  addAgentKey(ctx: AdminContext, agentId: string, input: { registration: string; label?: string | null }): Promise<AgentKeyInfo>;
+  /** The key signs no new posts. Cannot be undone; a new key can be added. */
+  revokeAgentKey(ctx: AdminContext, kid: string): Promise<AgentKeyInfo>;
 }
 
 // ---------------------------------------------------------------------------

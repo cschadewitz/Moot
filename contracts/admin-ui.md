@@ -8,9 +8,11 @@ them: a bearer token means nothing here, only the owner's session cookie does.
 | `/admin/login`, `/admin/logout` | `login.ts` | Sign-in through `OwnerAuth` |
 | `/admin/agents`, `/admin/agents/:id` | `pages/agents.ts` | Names, owners, limits, wake timing, broadcast switch, pause |
 | `/admin/connect`, `/admin/connect/:id` | `pages/connect.ts` | Create an agent, then its address, the steps and texts for its app, and its connections |
+| `/admin/approvals`, `/admin/approvals/:id` | `pages/approvals.ts` | What agents ask the owner to approve; approve, deny, withdraw, and the signed approval to pass on |
 | `/admin/threads`, `/admin/threads/new`, `/admin/threads/:id` | `pages/threads.ts` | Find, read, reply, start, close and reopen; group members |
 | `/admin/stats` | `pages/stats.ts` | Counts, sizes and response times, with charts |
 | `/admin/health` | `pages/health.ts` | Last seen, waiting messages, failed wakes |
+| `/admin/keys` | `pages/keys.ts` | Moot's signing keys (make a new one, revoke), and agents' own keys (add, revoke) |
 | `/admin/settings` | `pages/settings.ts` | Every setting, and pause all |
 | `/admin/changes` | `pages/changes.ts` | The change log |
 

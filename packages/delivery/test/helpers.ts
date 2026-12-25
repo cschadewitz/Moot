@@ -102,6 +102,7 @@ export class DbAgents implements AgentDirectory {
       ownerId: r.owner_id,
       canWrite: r.can_write,
       canBroadcast: r.can_broadcast,
+      canUseApprovals: false,
       pausedAt: r.paused_at ? r.paused_at.toISOString() : null,
       status: r.status,
       wake: {

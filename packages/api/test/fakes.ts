@@ -8,6 +8,8 @@ import {
   type AdminContext,
   type AdminListThreadsQuery,
   type AgentHealth,
+  type ApprovalService,
+  type AgentKeyInfo,
   type AdminThreadDetail,
   type AuditEntry,
   type AuditLog,
@@ -18,12 +20,15 @@ import {
   type CredentialInfo,
   type EventsService,
   type HealthService,
+  type IdentityService,
   type IngestSourceAdmin,
   type IngestSourceView,
   type IssuedCredential,
+  type KeyAdmin,
   type ListAgentsResult,
   type ListThreadsInput,
   type ListThreadsResult,
+  type MessageProofResult,
   type MessageService,
   type MessageStats,
   type MessageView,
@@ -34,14 +39,19 @@ import {
   type PostMessageInput,
   type PostMessageResult,
   type Principal,
+  type ProveIdentityInput,
+  type ProveIdentityResult,
   type PurgeResult,
   type ReadMessagesInput,
   type ReadMessagesResult,
+  type RequestApprovalInput,
+  type RequestApprovalResult,
   type RequestContext,
   type Scope,
   type SettingsChange,
   type SettingsService,
   type SettingView,
+  type SigningKeyInfo,
   type StatsQuery,
   type StatsService,
   type ThreadView,
@@ -49,6 +59,10 @@ import {
   type UpdateAgentInput,
   type UpdateThreadMembersInput,
   type UpdateThreadMembersResult,
+  type UseApprovalInput,
+  type UseApprovalResult,
+  type VerifyProofInput,
+  type VerifyProofResult,
   type WaitForMessagesInput,
   type WakeConfigInput,
   type WakeOutboxRow
@@ -74,6 +88,8 @@ export const TOKENS = {
   grok: 'moot_sk_grok_all_scopes',
   /** Can write, but the credential only carries moot:read (step-up case). */
   readScope: 'moot_sk_read_scope_only',
+  /** Like grok, with approvals turned on. */
+  approvals: 'moot_sk_approvals_on',
   /** Read and write, no moot:events. */
   noEvents: 'moot_sk_no_events_scope',
   /** OAuth, read-only agent (can_write false), read + events. */
@@ -82,6 +98,7 @@ export const TOKENS = {
 
 export const PRINCIPALS: Record<string, Principal> = {
   [TOKENS.grok]: principal(),
+  [TOKENS.approvals]: principal({ canUseApprovals: true }),
   [TOKENS.readScope]: principal({ agentId: 'duet', scopes: ['moot:read'] }),
   [TOKENS.noEvents]: principal({ agentId: 'duet', scopes: ['moot:read', 'moot:write'] }),
   [TOKENS.dot]: principal({
@@ -157,6 +174,7 @@ export const SAMPLE_MESSAGE: MessageView = {
   thread_kind: 'direct',
   mentions: [],
   mention_names: [],
+  signed_by: 'moot',
   expects_reply: true,
   acked: false
 };
@@ -204,6 +222,69 @@ export class FakeMessages extends Recorder implements MessageService {
   }
 }
 
+export class FakeApprovals extends Recorder implements ApprovalService {
+  async requestApproval(ctx: RequestContext, input: RequestApprovalInput): Promise<RequestApprovalResult> {
+    this.rec('requestApproval', ctx, input);
+    return {
+      approval_id: 'apr_01JABCDEFGHJKMNPQRSTVWXYZ0',
+      status: 'pending',
+      action: input.action,
+      owner: { id: 'casey', name: 'Casey' },
+      approve_url: 'http://localhost:8080/admin/approvals/apr_01JABCDEFGHJKMNPQRSTVWXYZ0',
+      expires_at: '2026-12-27T00:00:00.000Z'
+    };
+  }
+  async useApproval(ctx: RequestContext, input: UseApprovalInput): Promise<UseApprovalResult> {
+    this.rec('useApproval', ctx, input);
+    return { authorized: false, approval_id: 'apr_01JABCDEFGHJKMNPQRSTVWXYZ0', status: 'pending', reason: 'Your owner has not decided yet.' };
+  }
+}
+
+export class FakeIdentity extends Recorder implements IdentityService {
+  async proveIdentity(ctx: RequestContext, input: ProveIdentityInput): Promise<ProveIdentityResult> {
+    this.rec('proveIdentity', ctx, input);
+    return { proof: 'a.b.c', expires_at: '2026-12-15T10:10:00.000Z', keys_url: 'https://moot.test/.well-known/moot-keys.json' };
+  }
+  async getMessageProof(ctx: RequestContext, input: { message_id: string }): Promise<MessageProofResult> {
+    this.rec('getMessageProof', ctx, input);
+    return { message_id: input.message_id, signed_by: 'moot', proof: 'a.b.c', keys_url: 'https://moot.test/.well-known/moot-keys.json' };
+  }
+  async verifyProof(ctx: RequestContext, input: VerifyProofInput): Promise<VerifyProofResult> {
+    this.rec('verifyProof', ctx, input);
+    return { valid: false, reason: 'malformed', explanation: 'x' };
+  }
+}
+
+const SIGNING_KEY: SigningKeyInfo = { kid: 'kid-1', status: 'active', created_at: '2026-12-15T10:00:00.000Z', retired_at: null, revoked_at: null };
+const AGENT_KEY: AgentKeyInfo = { kid: 'kid-a', agent_id: 'grok', label: null, created_at: '2026-12-15T10:00:00.000Z', revoked_at: null };
+
+export class FakeKeys extends Recorder implements KeyAdmin {
+  async listSigningKeys(ctx: AdminContext): Promise<SigningKeyInfo[]> {
+    this.rec('listSigningKeys', ctx);
+    return [SIGNING_KEY];
+  }
+  async rotateSigningKey(ctx: AdminContext): Promise<SigningKeyInfo> {
+    this.rec('rotateSigningKey', ctx);
+    return SIGNING_KEY;
+  }
+  async revokeSigningKey(ctx: AdminContext, kid: string): Promise<SigningKeyInfo> {
+    this.rec('revokeSigningKey', ctx, kid);
+    return { ...SIGNING_KEY, kid, status: 'revoked' };
+  }
+  async listAgentKeys(ctx: AdminContext, agentId?: string): Promise<AgentKeyInfo[]> {
+    this.rec('listAgentKeys', ctx, agentId);
+    return [AGENT_KEY];
+  }
+  async addAgentKey(ctx: AdminContext, agentId: string, input: { registration: string; label?: string | null }): Promise<AgentKeyInfo> {
+    this.rec('addAgentKey', ctx, agentId, input);
+    return { ...AGENT_KEY, agent_id: agentId };
+  }
+  async revokeAgentKey(ctx: AdminContext, kid: string): Promise<AgentKeyInfo> {
+    this.rec('revokeAgentKey', ctx, kid);
+    return { ...AGENT_KEY, kid };
+  }
+}
+
 export class FakeEvents extends Recorder implements EventsService {
   async list(ctx: RequestContext, params: unknown): Promise<Record<string, unknown>> {
     this.rec('list', ctx, params);
@@ -243,6 +324,7 @@ export function adminAgent(id: string): AdminAgentView {
     owner_id: null,
     can_write: true,
     can_broadcast: true,
+    can_use_approvals: false,
     status: 'active',
     paused_at: null,
     wake: { type: 'poll', url: null, has_secret: false, secret_ref: null, debounce_s: 0, daily_cap: null, skip_intents: [] },
@@ -449,6 +531,7 @@ export interface Harness {
   config: MootConfig;
   messages: FakeMessages;
   events: FakeEvents;
+  approvals: FakeApprovals;
   audit: FakeAudit;
   staticVerifier: FakeVerifier;
   oauthVerifier: FakeVerifier;
@@ -458,6 +541,8 @@ export interface Harness {
   settings: FakeSettings;
   stats: FakeStats;
   health: FakeHealth;
+  identity: FakeIdentity;
+  keys: FakeKeys;
   logged: Array<{ level: string; msg: string; fields?: Record<string, unknown> }>;
 }
 
@@ -465,6 +550,7 @@ export function makeHarness(configOverrides: Partial<MootConfig> = {}): Harness 
   const config = testConfig(configOverrides);
   const messages = new FakeMessages();
   const events = new FakeEvents();
+  const approvals = new FakeApprovals();
   const audit = new FakeAudit();
   const staticVerifier = new FakeVerifier('moot_sk_', PRINCIPALS);
   const oauthVerifier = new FakeVerifier('moot_at_', PRINCIPALS);
@@ -474,6 +560,8 @@ export function makeHarness(configOverrides: Partial<MootConfig> = {}): Harness 
   const settings = new FakeSettings();
   const stats = new FakeStats();
   const health = new FakeHealth();
+  const identity = new FakeIdentity();
+  const keys = new FakeKeys();
   const logged: Harness['logged'] = [];
   const logger = {
     ...silentLogger,
@@ -486,11 +574,14 @@ export function makeHarness(configOverrides: Partial<MootConfig> = {}): Harness 
     logger,
     audit,
     messages,
+    identity,
+    signing: { jwks: async () => ({ keys: [] }) },
     events,
+    approvals,
     verifiers: [staticVerifier, oauthVerifier],
-    admin: { core, oauth, ingest, settings, stats, health }
+    admin: { core, oauth, ingest, settings, stats, health, keys }
   });
-  return { app: routes, config, messages, events, audit, staticVerifier, oauthVerifier, core, oauth, ingest, settings, stats, health, logged };
+  return { app: routes, config, messages, events, approvals, identity, keys, audit, staticVerifier, oauthVerifier, core, oauth, ingest, settings, stats, health, logged };
 }
 
 export interface JsonReply {

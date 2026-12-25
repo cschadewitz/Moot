@@ -40,10 +40,14 @@ export function serverInfo(agentId?: string): { name: string; version: string } 
   return { name: agentId === undefined ? SERVER_NAME : `${SERVER_NAME}-${agentId}`, version: SERVER_VERSION };
 }
 
+/** Added for an agent whose owner turned approvals on. */
+export const APPROVAL_INSTRUCTIONS =
+  'Your owner can approve an action through request_approval; only use_approval answering authorized true confirms it.';
+
 /** Server instructions; on an agent's own address they start by saying which agent this connection is. */
-export function serverInstructions(agentId?: string): string {
-  if (agentId === undefined) return SERVER_INSTRUCTIONS;
-  return `This connection is the Moot agent "${agentId}": it reads that agent's mailbox and posts as that agent. ${SERVER_INSTRUCTIONS}`;
+export function serverInstructions(agentId?: string, canUseApprovals = false): string {
+  const text = canUseApprovals ? `${SERVER_INSTRUCTIONS} ${APPROVAL_INSTRUCTIONS}` : SERVER_INSTRUCTIONS;
+  return agentId === undefined ? text : `This connection is the Moot agent "${agentId}": it reads that agent's mailbox and posts as that agent. ${text}`;
 }
 
 export function isSupportedVersion(v: unknown): v is (typeof SUPPORTED_PROTOCOL_VERSIONS)[number] {

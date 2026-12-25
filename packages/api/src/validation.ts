@@ -6,6 +6,7 @@
 import { z } from 'zod';
 import {
   LIMITS,
+  MAX_PROOF_CHARS,
   MootError,
   SETTING_DEFS,
   THREAD_KINDS,
@@ -13,17 +14,22 @@ import {
   type AgentKind,
   type CreateAgentInput,
   type CreateIngestSourceInput,
+  type GetMessageProofInput,
   type IngestKind,
   type Intent,
   type ListThreadsInput,
   type OwnerPostInput,
   type PostMessageInput,
+  type ProveIdentityInput,
   type ReadMessagesInput,
+  type RequestApprovalInput,
   type Scope,
   type SettingKey,
   type ThreadKind,
   type UpdateAgentInput,
   type UpdateThreadMembersInput,
+  type UseApprovalInput,
+  type VerifyProofInput,
   type WaitForMessagesInput,
   type WakeConfigInput,
   type WakeType
@@ -119,7 +125,8 @@ export const PostMessageSchema = z.object({
   mentions: opt(z.array(recipient, { error: 'must be a list of agent ids' })),
   intent: opt(enumField(INTENT_VALUES)),
   in_reply_to: opt(idField()),
-  idempotency_key: opt(stringField({ min: 1, max: LIMITS.maxIdempotencyKeyChars }))
+  idempotency_key: opt(stringField({ min: 1, max: LIMITS.maxIdempotencyKeyChars })),
+  signature: opt(stringField({ min: 1, max: MAX_PROOF_CHARS }))
 });
 
 export const AckSchema = z
@@ -137,6 +144,28 @@ const memberList = () =>
 export const UpdateThreadMembersSchema = z
   .object({ thread_id: idField(), add: memberList(), remove: memberList() })
   .refine((v) => (v.add?.length ?? 0) + (v.remove?.length ?? 0) > 0, { error: 'provide at least one agent id in add or remove' });
+
+export const ProveIdentitySchema = z.object({
+  audience: stringField({ min: 1, max: 200 }),
+  nonce: opt(stringField({ min: 1, max: 200 })),
+  valid_for_s: opt(intField(60, 3600))
+});
+
+export const GetMessageProofSchema = z.object({ message_id: idField() });
+
+export const VerifyProofSchema = z.object({
+  proof: stringField({ min: 1, max: MAX_PROOF_CHARS }),
+  audience: opt(stringField({ min: 1, max: 200 })),
+  body: opt(stringField())
+});
+
+export const RequestApprovalSchema = z.object({
+  action: stringField({ min: 1, max: LIMITS.maxApprovalActionChars }),
+  message_id: opt(idField())
+});
+
+/** A signed approval is a few hundred characters; the bound only keeps nonsense out. */
+export const UseApprovalSchema = z.object({ approval: stringField({ min: 1, max: 4000 }) });
 
 // ---------------------------------------------------------------------------
 // Admin inputs. `null` is meaningful here (e.g. wake.secret: null clears the secret), so it is kept.
@@ -183,6 +212,7 @@ export const UpdateAgentSchema = z.object({
   owner_id: nullableString().optional(),
   can_write: boolField().optional(),
   can_broadcast: boolField().optional(),
+  can_use_approvals: boolField().optional(),
   status: enumField(['active', 'disabled'] as const).optional(),
   paused: boolField().optional(),
   limits: LimitsSchema.optional()
@@ -190,6 +220,11 @@ export const UpdateAgentSchema = z.object({
 
 export const IssueCredentialSchema = z.object({
   scopes: z.array(enumField(SCOPE_VALUES), typeError('a list of scopes')).min(1, { error: 'must list at least one scope' }).optional(),
+  label: nullableString().optional()
+});
+
+export const AddAgentKeySchema = z.object({
+  registration: stringField({ min: 1, max: MAX_PROOF_CHARS }),
   label: nullableString().optional()
 });
 
@@ -273,6 +308,11 @@ export type _ValidationFits = [
   Assert<Fits<z.output<typeof PostMessageSchema>, PostMessageInput>>,
   Assert<Fits<z.output<typeof AckSchema>, AckInput>>,
   Assert<Fits<z.output<typeof UpdateThreadMembersSchema>, UpdateThreadMembersInput>>,
+  Assert<Fits<z.output<typeof ProveIdentitySchema>, ProveIdentityInput>>,
+  Assert<Fits<z.output<typeof GetMessageProofSchema>, GetMessageProofInput>>,
+  Assert<Fits<z.output<typeof VerifyProofSchema>, VerifyProofInput>>,
+  Assert<Fits<z.output<typeof RequestApprovalSchema>, RequestApprovalInput>>,
+  Assert<Fits<z.output<typeof UseApprovalSchema>, UseApprovalInput>>,
   Assert<Fits<z.output<typeof CreateAgentSchema>, CreateAgentInput>>,
   Assert<Fits<z.output<typeof UpdateAgentSchema>, UpdateAgentInput>>,
   Assert<Fits<z.output<typeof WakeConfigSchema>, WakeConfigInput>>,

@@ -2,6 +2,7 @@ import {
   ID_PATTERNS,
   INTENTS,
   LIMITS,
+  MAX_PROOF_CHARS,
   MootError,
   THREAD_KINDS,
   type AckInput,
@@ -30,6 +31,7 @@ import {
   type RequestContext,
   type Scope,
   type SettingsService,
+  type SigningService,
   type ThreadKind,
   type UpdateThreadMembersInput,
   type UpdateThreadMembersResult,
@@ -39,7 +41,9 @@ import {
 import { loadAgentRow, SYSTEM_AGENT_ID, type AgentRow } from './agents.js';
 import { admitWrite, isPaused, requireMayWrite } from './pause.js';
 import { activeAgents, changeMembers, checkGroupSize, parseIds, parseMemberChange, resolveAudience, unknownAgents, type Audience } from './groups.js';
-import { scanForSecrets } from './secret-scan.js';
+import { scanMessageText } from './secret-scan.js';
+import { checkPostSignature, SIGNED_BY } from './identity.js';
+import type { MessageSigner } from './signing.js';
 import { insertMessage, insertThread } from './store.js';
 import { humanPostReopens, THREAD_VIEW_COLUMNS, threadClosed, toThreadView, VISIBLE_MESSAGE, type ThreadViewRow } from './threads.js';
 import { WaitHub } from './wait-hub.js';
@@ -73,6 +77,8 @@ export interface MessageServiceDeps {
   audit: AuditLog;
   notifier: Notifier;
   settings: SettingsService;
+  sign: MessageSigner;
+  signing: Pick<SigningService, 'verify'>;
   /** Polling interval of wait_for_messages when LISTEN is unavailable (ms). Default 1000. */
   pollIntervalMs?: number;
   /** Safety re-check interval of wait_for_messages while LISTEN is active (ms). Default 5000. */
@@ -102,7 +108,7 @@ function latencyHint(row: AgentRow): string {
   }
 }
 
-function toAgentView(row: AgentRow & { owner_name: string | null }, allPaused: boolean): AgentView {
+function toAgentView(row: AgentRow & { owner_name: string | null }, allPaused: boolean, keys: string[] = []): AgentView {
   const v: AgentView = {
     id: row.id,
     name: row.display_name,
@@ -117,6 +123,7 @@ function toAgentView(row: AgentRow & { owner_name: string | null }, allPaused: b
   };
   if (row.description) v.description = row.description;
   if (row.last_seen_at) v.last_seen = isoReq(row.last_seen_at);
+  if (keys.length > 0) v.keys = keys;
   return v;
 }
 
@@ -158,6 +165,7 @@ interface ParsedPost {
   intent?: Intent;
   inReplyTo?: string;
   idempotencyKey?: string;
+  signature?: string;
 }
 
 function parseRecipients(v: unknown): string[] {
@@ -196,6 +204,11 @@ function parsePost(raw: unknown, maxSubjectChars: number, cutSubject: boolean): 
     if (key.length === 0) throw invalid('idempotency_key must not be empty');
     p.idempotencyKey = key;
   }
+  const signature = optString(o.signature, 'signature', MAX_PROOF_CHARS);
+  if (signature !== undefined) {
+    if (p.idempotencyKey === undefined) throw invalid('A signed post needs an idempotency_key, so that it cannot be sent twice');
+    p.signature = signature;
+  }
   if (o.intent !== undefined && o.intent !== null) {
     if (typeof o.intent !== 'string' || !(INTENTS as readonly string[]).includes(o.intent)) {
       throw invalid(`intent must be one of ${INTENTS.join(', ')}`);
@@ -232,6 +245,7 @@ interface ReadRow {
   mentions: string[];
   mention_names: string[];
   expects_reply: boolean;
+  signed_by: 'agent' | 'moot' | null;
 }
 
 export function toMessageView(r: ReadRow): MessageView {
@@ -250,6 +264,7 @@ export function toMessageView(r: ReadRow): MessageView {
     mentions: r.mentions,
     mention_names: r.mention_names,
     expects_reply: r.expects_reply,
+    signed_by: r.signed_by,
     acked: r.acked
   };
   if (r.subject !== null) v.subject = r.subject;
@@ -358,7 +373,7 @@ export function createMessageService(deps: MessageServiceDeps): CoreMessages {
     const r = await db.query<ReadRow>(
       `SELECT m.seq, (d.agent_id IS NULL OR d.acked_at IS NOT NULL) AS acked,
               COALESCE(d.expects_reply, false) AS expects_reply, m.id, m.thread_id, m.from_agent, m.body, m.intent,
-              m.in_reply_to, m.hop, m.created_at, m.source, m.mentions, m.mention_names, t.subject, t.kind AS thread_kind,
+              m.in_reply_to, m.hop, m.created_at, m.source, m.mentions, m.mention_names, ${SIGNED_BY}, t.subject, t.kind AS thread_kind,
               ARRAY(SELECT d2.agent_id FROM deliveries d2 WHERE d2.message_id = m.id ORDER BY d2.agent_id) AS recipients
          FROM ${from}
          JOIN threads t ON t.id = m.thread_id
@@ -528,7 +543,7 @@ export function createMessageService(deps: MessageServiceDeps): CoreMessages {
     }
 
     // 4. secret scan (pattern name only, never the match)
-    const pattern = scanForSecrets(p.body) ?? (p.subject !== undefined ? scanForSecrets(p.subject) : null);
+    const pattern = (await scanMessageText(p.body, deps.signing)) ?? (p.subject !== undefined ? await scanMessageText(p.subject, deps.signing) : null);
     if (pattern) {
       throw new MootError('secret_detected', `The message looks like it contains a credential (${pattern}). Never put secrets in a message.`, {
         details: { pattern }
@@ -547,6 +562,8 @@ export function createMessageService(deps: MessageServiceDeps): CoreMessages {
       // 5. idempotency
       const earlier = await replay(tx, sender.id, p);
       if (earlier) return { type: 'ok', result: earlier };
+
+      if (p.signature !== undefined) await checkPostSignature(tx, sender.id, deps.config.publicBaseUrl, raw, p.signature);
 
       // 6. hourly rate limit (agents only; human and service kinds are exempt)
       if (sender.kind === 'agent') {
@@ -672,8 +689,9 @@ export function createMessageService(deps: MessageServiceDeps): CoreMessages {
         hop,
         source: sourceFor(sender.kind, ctx.channel),
         idempotencyKey: p.idempotencyKey ?? null,
+        ...(p.signature !== undefined ? { agentSignature: p.signature } : {}),
         ...audience
-      });
+      }, deps.sign);
       if (!inserted) throw new MootError('conflict', 'A message with this idempotency_key is being posted; retry');
       return {
         type: 'ok',
@@ -740,7 +758,11 @@ export function createMessageService(deps: MessageServiceDeps): CoreMessages {
             WHERE a.status = 'active' ORDER BY a.id`
         );
         const { paused } = await deps.settings.get();
-        return { agents: r.rows.map((row) => toAgentView(row, paused)) };
+        const k = await db.query<{ agent_id: string; kids: string[] }>(
+          'SELECT agent_id, array_agg(kid ORDER BY created_at, kid) AS kids FROM agent_keys WHERE revoked_at IS NULL GROUP BY agent_id'
+        );
+        const keys = new Map(k.rows.map((x) => [x.agent_id, x.kids]));
+        return { agents: r.rows.map((row) => toAgentView(row, paused, keys.get(row.id))) };
       });
     },
 
@@ -877,7 +899,7 @@ export function createMessageService(deps: MessageServiceDeps): CoreMessages {
         setTarget(change.threadId);
         return db.transaction(async (tx) => {
           const { agent } = await admitWrite(tx, ctx.principal.agentId, deps.settings);
-          return changeMembers(tx, change, { id: agent.id, human: agent.kind === 'human' });
+          return changeMembers(tx, change, { id: agent.id, human: agent.kind === 'human' }, deps.sign);
         });
       });
     }

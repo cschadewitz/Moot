@@ -37,7 +37,7 @@ beforeAll(async () => {
   await addAgent(env, 'mailer', 'service');
   allPaused = { ...env.core.settings, get: async () => ({ ...defaultSettings(env.config), paused: true }) };
   const { audit, notifier } = env.core;
-  pausedMessages = createMessageService({ db: env.t.db, config: env.config, logger: silentLogger, audit, notifier, settings: allPaused });
+  pausedMessages = createMessageService({ db: env.t.db, config: env.config, logger: silentLogger, audit, notifier, settings: allPaused, sign: async () => null });
 });
 afterAll(async () => {
   await env.t.drop();

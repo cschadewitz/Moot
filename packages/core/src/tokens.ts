@@ -20,6 +20,7 @@ interface CredRow {
   status: string;
   kind: AgentKind;
   can_write: boolean;
+  can_use_approvals: boolean;
 }
 
 /** Scopes a principal gets: credential scopes ∩ ALL_SCOPES, minus moot:write for read-only agents. */
@@ -37,7 +38,7 @@ export function createStaticTokenVerifier(db: Db, logger: Logger, audit: AuditLo
     async verify(token: string, meta: { ip?: string | null }): Promise<Principal | null> {
       if (typeof token !== 'string' || !token.startsWith(TOKEN_PREFIX.static) || token.length > 256) return null;
       const r = await db.query<CredRow>(
-        `SELECT c.id, c.agent_id, c.scopes, c.revoked_at, a.status, a.kind, a.can_write
+        `SELECT c.id, c.agent_id, c.scopes, c.revoked_at, a.status, a.kind, a.can_write, a.can_use_approvals
            FROM credentials c JOIN agents a ON a.id = c.agent_id
           WHERE c.token_hash = $1`,
         [hashToken(token)]
@@ -86,6 +87,7 @@ export function createStaticTokenVerifier(db: Db, logger: Logger, audit: AuditLo
         agentId: cred.agent_id,
         agentKind: cred.kind,
         canWrite: cred.can_write,
+        canUseApprovals: cred.can_use_approvals,
         authType: 'static',
         credentialId: cred.id,
         oauthClientId: null,

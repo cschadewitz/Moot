@@ -15,6 +15,7 @@ function agent(id: string, over: Partial<AdminAgentView> = {}): AdminAgentView {
     description: null,
     can_write: true,
     can_broadcast: true,
+    can_use_approvals: false,
     status: 'active',
     paused_at: null,
     wake: { type: 'poll', url: null, has_secret: false, secret_ref: null, debounce_s: 0, daily_cap: null, skip_intents: [] },
@@ -46,6 +47,7 @@ function msg(n: number, over: Partial<Msg> = {}): Msg {
     thread_kind: 'direct',
     mentions: [],
     mention_names: [],
+    signed_by: 'moot',
     expects_reply: true,
     recipients: [{ agent_id: 'grok', delivered_at: AT, acked_at: null, woken_at: AT, expects_reply: true }],
     ...over

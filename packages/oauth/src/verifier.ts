@@ -44,6 +44,7 @@ export function createOAuthTokenVerifier(deps: { store: OAuthStore; agents: Agen
         agentId: agent.id,
         agentKind: agent.kind,
         canWrite: agent.canWrite,
+        canUseApprovals: agent.canUseApprovals,
         authType: 'oauth',
         credentialId: null,
         oauthClientId: row.client_id,

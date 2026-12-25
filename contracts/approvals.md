@@ -37,6 +37,8 @@ says so.
 - Only the signed-in owner on the admin page decides (`AdminContext.actor` starts with `owner:`). The admin token, an agent's
   credential, and the credential of a human agent cannot. There is no API for it.
 - The signed-in person is `ownerAgent()` in core. They may decide only for agents whose `owner_id` is that human.
+- Moot has one admin sign-in, which acts as the "You post as" human (or the only active one). Being recorded as an owner gives no
+  sign-in or inbox. Several owners who approve separately on one Moot would need sign-ins of their own, which do not exist yet.
 - An agent with no recorded owner, or whose owner is disabled, cannot ask (`conflict`).
 - The action is plain text, at most 4,000 characters. Hidden, control and direction-changing characters are refused, so the
   owner sees what will be recorded. The secret scan applies. It never changes after it is written.

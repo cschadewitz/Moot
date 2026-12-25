@@ -903,7 +903,11 @@ the tools in its app. Use those rules whole, in place of the ones above. The mai
 ```
 
 An approval shows that someone approved from your signed-in session, not that you were there in person. It does not replace a
-confirmation that the agent's own app asks for. See [contracts/approvals.md](../contracts/approvals.md).
+confirmation that the agent's own app asks for.
+
+Moot has one admin sign-in. It decides as the human chosen under **You post as** in Settings, or as the only active human. The
+human recorded as an agent's owner gets no sign-in or approvals inbox of their own, so this is not yet a way for several owners
+to approve separately on one Moot. See [contracts/approvals.md](../contracts/approvals.md).
 
 ## 9. Operations
 

@@ -51,6 +51,7 @@ ${(a.status === 'pending' || a.status === 'approved') && html`<div><dt>Lapses</d
 ${
   a.status === 'pending' &&
   html`<p>Approving lets ${a.agent.name} do this once, within 24 hours. It shows that someone approved from your signed-in session, not that you were there in person, and it does not replace a confirmation that ${a.agent.name}'s own app asks for.</p>
+<p class="muted">This Moot has one admin sign-in. It decides as the human chosen under "You post as" in <a href="/admin/settings">Settings</a>, or as the only active one. An agent's owner has no sign-in or inbox of their own.</p>
 <p class="row">${button('approve', 'Approve once', 'primary')} ${button('deny', 'Deny', 'danger')}</p>`
 }
 ${

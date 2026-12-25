@@ -35,6 +35,7 @@ describe('approval pages', () => {
     expect(page).toContain('href="/admin/threads/thr_1"');
     expect(page).toContain('Approve once');
     expect(page).toContain('not that you were there in person');
+    expect(page).toContain('This Moot has one admin sign-in.');
     expect(page).not.toContain('Pass it on');
   });
 

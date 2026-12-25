@@ -354,7 +354,15 @@ export type VerifyProofResult =
       /** The agent that sent the message, or whose identity it is. */
       agent_id: string;
       issued_at: string;
-      identity?: { name: string; kind: AgentKind; audience: string; nonce?: string; expires_at: string };
+      identity?: {
+        name: string;
+        kind: AgentKind;
+        /** Who owned the agent when the statement was made, as Moot's admin recorded it. Missing in older statements. */
+        owner?: AgentView['owner'];
+        audience: string;
+        nonce?: string;
+        expires_at: string;
+      };
       message?: {
         id: string;
         thread_id: string;

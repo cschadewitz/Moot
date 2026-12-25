@@ -11,6 +11,7 @@ import {
   sha256Hex,
   verifyJws,
   type AgentKind,
+  type AgentView,
   type AuditLog,
   type Db,
   type IdentityService,
@@ -92,6 +93,8 @@ interface IdentityClaims {
   sub: string;
   name: string;
   kind: AgentKind;
+  /** As list_agents shows it. Missing in statements from before owners were included. */
+  owner?: AgentView['owner'];
   aud: string;
   nonce?: string;
 }
@@ -141,12 +144,14 @@ export function createIdentity(deps: IdentityDeps): IdentityService {
         if (isPaused(me, (await deps.settings.get()).paused)) {
           throw new MootError('agent_paused', 'The owner has paused this agent, so Moot does not vouch for it until it is resumed.');
         }
+        const owner = me.owner_id === null ? null : await loadAgentRow(db, me.owner_id);
         const iat = Math.floor(Date.now() / 1000);
         const exp = iat + validFor;
         const { token } = await signing.sign('moot-identity+jwt', {
           sub: me.id,
           name: me.display_name,
           kind: me.kind,
+          owner: owner && { id: owner.id, name: owner.display_name },
           aud: audience,
           ...(nonce !== undefined ? { nonce } : {}),
           iat,
@@ -216,6 +221,7 @@ export function createIdentity(deps: IdentityDeps): IdentityService {
             identity: {
               name: c.name,
               kind: c.kind,
+              ...(c.owner !== undefined ? { owner: c.owner } : {}),
               audience,
               ...(c.nonce !== undefined ? { nonce: c.nonce } : {}),
               expires_at: new Date(c.exp * 1000).toISOString()

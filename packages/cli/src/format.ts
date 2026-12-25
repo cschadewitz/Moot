@@ -243,7 +243,7 @@ export function formatVerified(r: VerifyProofResult): string {
     ['valid', `yes, signed by ${r.issuer}`],
     [r.message ? 'sent by' : 'agent', r.agent_id]
   ];
-  if (r.identity) pairs.push(['name', r.identity.name], ['kind', r.identity.kind], ['made for', r.identity.audience], ['nonce', r.identity.nonce], ['valid until', r.identity.expires_at]);
+  if (r.identity) pairs.push(['name', r.identity.name], ['kind', r.identity.kind], ['owner', r.identity.owner && `${r.identity.owner.name} (${r.identity.owner.id})`], ['made for', r.identity.audience], ['nonce', r.identity.nonce], ['valid until', r.identity.expires_at]);
   if (r.message) {
     const { body_matches: same, agent_key: key, agent_key_revoked_at: revoked } = r.message;
     pairs.push(

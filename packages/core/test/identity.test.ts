@@ -155,6 +155,21 @@ describe('identity statements', () => {
     expect(Date.parse(service.expires_at) - Date.now()).toBeLessThanOrEqual(60_000);
   });
 
+  it('name the owner at the time, or none', async () => {
+    await addAgent(env, 'pat', 'human');
+    const owner = async (): Promise<unknown> => {
+      const r = await verify(ben, (await env.core.identity.proveIdentity(amy, { audience: 'ben' })).proof);
+      return r.valid && r.identity?.owner;
+    };
+    expect(await owner()).toBeNull();
+    await env.core.admin.updateAgent({}, 'amy', { owner_id: 'pat' });
+    expect(await owner()).toEqual({ id: 'pat', name: 'PAT' });
+    // A statement from before owners were included says nothing about one.
+    const { token } = await env.core.signing.sign('moot-identity+jwt', { sub: 'amy', name: 'AMY', kind: 'agent', aud: 'ben', iat: now(), exp: now() + 60 });
+    const old = await verify(ben, token);
+    expect(old.valid && old.identity).not.toHaveProperty('owner');
+  });
+
   it('are refused for a paused agent, and need an audience and a sane duration', async () => {
     await env.core.admin.updateAgent({}, 'eve', { paused: true });
     await expectMootError(env.core.identity.proveIdentity(eve, { audience: 'ben' }), 'agent_paused');

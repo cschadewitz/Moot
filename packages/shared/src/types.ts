@@ -311,7 +311,10 @@ export type VerifyProofResult =
       message?: {
         id: string;
         thread_id: string;
-        to: string[];
+        /** The recipients, up to 100. For more, only their number and the hash of the list. */
+        to?: string[];
+        to_count?: number;
+        to_sha256?: string;
         source: MessageSource;
         intent?: Intent;
         in_reply_to?: string;

@@ -11,15 +11,15 @@ import { buildApp } from '../src/app.js';
 let t: TestDb;
 let dir: string;
 let moot: (who: 'amy' | 'ben' | 'admin', args: string[], stdin?: string) => Promise<{ code: number; out: string; err: string }>;
-let request: (path: string) => Promise<Response>;
+let request: (path: string, init?: RequestInit) => Promise<Response>;
+const tokens: Record<string, string> = {};
 
 beforeAll(async () => {
   t = await createTestDb('identity_e2e');
   dir = mkdtempSync(join(tmpdir(), 'moot-key-'));
   const config = testConfig({ databaseUrl: t.url, adminToken: 'admin-token-for-tests' });
   const { app } = buildApp({ db: t.db, config, logger: silentLogger });
-  request = async (path) => app.request(`${config.publicBaseUrl}${path}`);
-  const tokens: Record<string, string> = {};
+  request = async (path, init) => app.request(`${config.publicBaseUrl}${path}`, init);
   moot = async (who, args, stdin) => {
     let out = '';
     let err = '';
@@ -83,4 +83,38 @@ it('proves an identity, and publishes the keys that check it without an account'
   expect((await moot('ben', ['verify', out])).code).toBe(0);
   expect((await moot('admin', ['admin', 'signing-keys', 'revoke', keys.keys[0]!.kid])).code).toBe(0);
   expect((await moot('ben', ['verify', out])).out).toContain('NOT VALID (revoked_key)');
+});
+
+it.each([100, 400])('checks the proof of a broadcast to %i agents over REST, MCP and the command', async (size) => {
+  const others = `SELECT count(*)::int AS n FROM agents WHERE status = 'active' AND id NOT IN ('amy', 'moot')`;
+  const { n } = (await t.db.query<{ n: number }>(others)).rows[0]!;
+  await t.db.query(
+    `INSERT INTO agents (id, display_name, provider, kind) SELECT rpad('c' || i, 32, 'x'), 'Crowd ' || i, 'test', 'agent' FROM generate_series($1::int, $2::int) AS i`,
+    [n, size - 1]
+  );
+  expect((await t.db.query<{ n: number }>(others)).rows[0]!.n).toBe(size);
+  // The longest text an agent may post by default, so the request is as large as it gets.
+  const body = 'é'.repeat(8192);
+  const call = async (path: string, payload?: object): Promise<any> => {
+    const res = await request(path, {
+      method: payload ? 'POST' : 'GET',
+      headers: { authorization: `Bearer ${tokens.amy}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+      ...(payload ? { body: JSON.stringify(payload) } : {})
+    });
+    expect(res.ok, path).toBe(true);
+    return res.json();
+  };
+  const tool = async (name: string, args: object): Promise<any> =>
+    (await call('/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } })).result.structuredContent;
+
+  const { message_id } = await call('/v1/messages', { thread_kind: 'broadcast', body });
+  const { proof } = await call(`/v1/messages/${message_id}/proof`);
+  expect((await tool('get_message_proof', { message_id })).proof).toBe(proof);
+  for (const r of [await call('/v1/proofs/verify', { proof, body }), await tool('verify_proof', { proof, body })]) {
+    expect(r).toMatchObject({ valid: true, agent_id: 'amy', message: { id: message_id, body_matches: true } });
+    expect(r.message.to?.length ?? r.message.to_count).toBe(size);
+  }
+  const shown = await moot('ben', ['verify', proof]);
+  expect(shown.code).toBe(0);
+  expect(shown.out).toContain(size > 100 ? `${size} agents` : 'ben');
 });

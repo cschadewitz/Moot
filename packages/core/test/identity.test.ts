@@ -58,6 +58,32 @@ describe('message proofs', () => {
     expect(await verifyJws(p.proof, 'moot-message+jwt', (await env.core.signing.jwks()).keys[0]!)).toBe(true);
   });
 
+  it('names up to 100 recipients, and gives the number and hash of more', async () => {
+    const crowd = await setup('identity_crowd');
+    try {
+      // The longest ids there are, plus the sender: the first broadcast has exactly 100 recipients.
+      const add = (from: number, to: number) =>
+        crowd.t.db.query(`INSERT INTO agents (id, display_name, provider, kind) SELECT rpad('a' || i, 32, 'x'), 'Agent ' || i, 'test', 'agent' FROM generate_series($1::int, $2::int) AS i`, [from, to]);
+      await addAgent(crowd, 'amy');
+      const sender = await ctxFor(crowd, 'amy');
+      const { n } = (await crowd.t.db.query<{ n: number }>(`SELECT count(*)::int AS n FROM agents WHERE status = 'active' AND id NOT IN ('amy', 'moot')`)).rows[0]!;
+      await add(1, 100 - n);
+      for (const [size, more] of [[100, 1], [101, 1899], [2000, 0]] as const) {
+        const m = await crowd.core.messages.postMessage(sender, { thread_kind: 'broadcast', body: 'to all' });
+        const { proof } = await crowd.core.identity.getMessageProof(sender, { message_id: m.message_id });
+        expect(proof.length).toBeLessThan(6000);
+        const r = await crowd.core.identity.verifyProof(sender, { proof, body: 'to all' });
+        const ids = (await crowd.t.db.query<{ agent_id: string }>('SELECT agent_id FROM deliveries WHERE message_id = $1', [m.message_id])).rows.map((x) => x.agent_id).sort();
+        expect(ids).toHaveLength(size);
+        expect(r).toMatchObject({ valid: true, message: { body_matches: true, ...(size === 100 ? { to: ids } : { to_count: size, to_sha256: sha256Hex(ids.join('\n')) }) } });
+        expect('to' in (r as { message: object }).message).toBe(size === 100);
+        if (more > 0) await add(size - n + 1, size - n + more);
+      }
+    } finally {
+      await crowd.t.drop();
+    }
+  });
+
   it('can be passed on inside a message', async () => {
     const m = await send('quote me');
     const { proof } = await env.core.identity.getMessageProof(ben, { message_id: m.message_id });

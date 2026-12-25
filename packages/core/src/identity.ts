@@ -20,6 +20,7 @@ import {
   type MootConfig,
   type PostMessageInput,
   type Queryable,
+  type RecipientClaims,
   type RequestContext,
   type SettingsService,
   type SigningService,
@@ -71,19 +72,18 @@ const EXPLAIN: Record<VerifyFailure | 'wrong_audience', string> = {
 };
 
 /** Claims of `moot-message+jwt`, as insertMessage writes them. */
-interface MessageClaims {
+type MessageClaims = RecipientClaims & {
   iss: string;
   iat: number;
   jti: string;
   sub: string;
-  to: string[];
   thread_id: string;
   source: MessageSource;
   intent?: Intent;
   in_reply_to?: string;
   body_sha256: string;
   agent_key?: string;
-}
+};
 /** Claims of `moot-identity+jwt`. */
 interface IdentityClaims {
   iss: string;
@@ -235,7 +235,7 @@ export function createIdentity(deps: IdentityDeps): IdentityService {
           message: {
             id: c.jti,
             thread_id: c.thread_id,
-            to: c.to,
+            ...('to' in c ? { to: c.to } : { to_count: c.to_count, to_sha256: c.to_sha256 }),
             source: c.source,
             ...(c.intent !== undefined ? { intent: c.intent } : {}),
             ...(c.in_reply_to !== undefined ? { in_reply_to: c.in_reply_to } : {}),

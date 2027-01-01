@@ -10,7 +10,7 @@
     "typecheck": "tsc -b"
   },
   "dependencies": {
-    "postal-mime": "^4.2.1"
+    "postal-mime": "^4.3.1"
   },
   "devDependencies": {
     "esbuild": "^0.28.2"

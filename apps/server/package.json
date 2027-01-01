@@ -11,7 +11,7 @@
     "dev": "tsx src/main.ts"
   },
   "dependencies": {
-    "@hono/node-server": "^2.1.13",
+    "@hono/node-server": "^2.2.0",
     "@moot/admin-ui": "*",
     "@moot/api": "*",
     "@moot/core": "*",
@@ -20,6 +20,6 @@
     "@moot/ingest": "*",
     "@moot/oauth": "*",
     "@moot/shared": "*",
-    "hono": "^5.0.3"
+    "hono": "^5.0.6"
   }
 }
